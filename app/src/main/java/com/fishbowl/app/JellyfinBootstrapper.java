@@ -358,10 +358,23 @@ public class JellyfinBootstrapper {
         }
         ensureExecutablePermissions(prefixMono);
 
+        // Some Servarr builds (e.g. Radarr's Openur.Mono.Unix) P/Invoke the native
+        // library as "Mono.Unix" instead of "MonoPosixHelper". The same Bionic
+        // helper exports the required Mono_Posix_* symbols, so expose it under both
+        // names in prefix/lib, which survives per-service directory cleanup.
+        File prefixMonoUnix = new File(prefixLibDir, "libMono.Unix.so");
+        if (prefixMono.exists() && (!prefixMonoUnix.exists() || prefixMonoUnix.length() != prefixMono.length())) {
+            File tmpUnix = new File(prefixLibDir, ".libMono.Unix.so.tmp");
+            try (InputStream in = new java.io.FileInputStream(prefixMono)) {
+                atomicWriteExecutable(in, tmpUnix, prefixMonoUnix);
+            } catch (Throwable ignored) {}
+        }
+        ensureExecutablePermissions(prefixMonoUnix);
+
         if (serviceDir != null) {
             File monoSrc = nativeMono.exists() ? nativeMono : prefixMono;
             if (monoSrc.exists()) {
-                for (String name : new String[] { "libMonoPosixHelper.so", "MonoPosixHelper.so" }) {
+                for (String name : new String[] { "libMonoPosixHelper.so", "MonoPosixHelper.so", "libMono.Unix.so", "Mono.Unix.so" }) {
                     File dst = new File(serviceDir, name);
                     if (!dst.exists() || dst.length() != monoSrc.length()) {
                         File tmpDst = new File(serviceDir, "." + name + ".tmp");
