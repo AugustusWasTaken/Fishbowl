@@ -27,6 +27,29 @@ public class PasswordResetAndNetworkTest {
     }
 
     @Test
+    public void testJellyfinNetworkXmlPublishesLanAddress() {
+        String xml = JellyfinBootstrapper.buildNetworkXml("", "192.168.18.30");
+        Assert.assertTrue(xml.contains("<PublishedServerUriBySubnet>"));
+        Assert.assertTrue(xml.contains("<string>all=http://192.168.18.30:8096</string>"));
+        Assert.assertFalse(xml.contains("localhost"));
+    }
+
+    @Test
+    public void testJellyfinNetworkXmlUsesGatewayBasePath() {
+        String xml = JellyfinBootstrapper.buildNetworkXml("/jellyfin", "192.168.18.30");
+        Assert.assertTrue(xml.contains("<BaseUrl>/jellyfin</BaseUrl>"));
+        Assert.assertTrue(xml.contains("<string>all=http://192.168.18.30:8096/jellyfin</string>"));
+    }
+
+    @Test
+    public void testJellyfinNetworkXmlOmitsPublishedUriWithoutLanIp() {
+        String xml = JellyfinBootstrapper.buildNetworkXml("", null);
+        Assert.assertTrue(xml.contains("<PublishedServerUriBySubnet />"));
+        Assert.assertFalse(xml.contains("all="));
+        Assert.assertFalse(xml.contains("localhost"));
+    }
+
+    @Test
     public void testPasswordResetExpirationConstants() {
         Assert.assertEquals(5 * 60 * 1000L, PasswordResetManager.EXPIRATION_DURATION_MS);
         Assert.assertEquals("fishbowl_password_reset_channel", PasswordResetManager.CHANNEL_ID);

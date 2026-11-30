@@ -253,32 +253,57 @@ public class JellyfinBootstrapper {
             if (!configDir.exists()) configDir.mkdirs();
 
             File networkXml = new File(configDir, "network.xml");
+            CaddyGateway.refresh();
             String baseUrl = CaddyGateway.enabled ? CaddyGateway.serviceBasePath(8096) : "";
-            String xmlContent = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n"
-                    + "<NetworkConfiguration xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" xmlns:xsd=\"http://www.w3.org/2001/XMLSchema\">\n"
-                    + "  <RequireHttps>false</RequireHttps>\n"
-                    + "  <InternalHttpPort>8096</InternalHttpPort>\n"
-                    + "  <InternalHttpsPort>8920</InternalHttpsPort>\n"
-                    + "  <PublicHttpPort>8096</PublicHttpPort>\n"
-                    + "  <PublicHttpsPort>8920</PublicHttpsPort>\n"
-                    + "  <BaseUrl>" + baseUrl + "</BaseUrl>\n"
-                    + "  <AutoRunWebApp>false</AutoRunWebApp>\n"
-                    + "  <EnableRemoteAccess>true</EnableRemoteAccess>\n"
-                    + "  <LocalNetworkAddresses />\n"
-                    + "  <LocalNetworkSubnets />\n"
-                    + "  <KnownProxies />\n"
-                    + "  <IgnoreVirtualInterfaces>false</IgnoreVirtualInterfaces>\n"
-                    + "  <VirtualInterfaceNames />\n"
-                    + "  <EnablePublishedServerUriByRequest>true</EnablePublishedServerUriByRequest>\n"
-                    + "</NetworkConfiguration>";
+            String lanIp = NetworkUtils.getRawLanIp();
+            String publishedServerUri = buildPublishedServerUri(lanIp, baseUrl);
+            String xmlContent = buildNetworkXml(baseUrl, lanIp);
             try (FileOutputStream out = new FileOutputStream(networkXml)) {
                 out.write(xmlContent.getBytes());
             }
-            Log.i(TAG, "Written network.xml enabling remote access and virtual interface binding.");
+            Log.i(TAG, "Written network.xml enabling remote access and virtual interface binding. Published=" + publishedServerUri);
             JellyfinEncodingConfig.ensureDefaultEncodingXml(null);
         } catch (Exception e) {
             Log.e(TAG, "Failed to write network.xml: " + e.getMessage(), e);
         }
+    }
+
+    static String buildNetworkXml(String baseUrl, String lanIp) {
+        String publishedServerUri = buildPublishedServerUri(lanIp, baseUrl);
+        StringBuilder xml = new StringBuilder();
+        xml.append("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n");
+        xml.append("<NetworkConfiguration xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" xmlns:xsd=\"http://www.w3.org/2001/XMLSchema\">\n");
+        xml.append("  <RequireHttps>false</RequireHttps>\n");
+        xml.append("  <InternalHttpPort>8096</InternalHttpPort>\n");
+        xml.append("  <InternalHttpsPort>8920</InternalHttpsPort>\n");
+        xml.append("  <PublicHttpPort>8096</PublicHttpPort>\n");
+        xml.append("  <PublicHttpsPort>8920</PublicHttpsPort>\n");
+        xml.append("  <BaseUrl>").append(baseUrl == null ? "" : baseUrl).append("</BaseUrl>\n");
+        xml.append("  <AutoRunWebApp>false</AutoRunWebApp>\n");
+        xml.append("  <EnableRemoteAccess>true</EnableRemoteAccess>\n");
+        xml.append("  <LocalNetworkAddresses />\n");
+        xml.append("  <LocalNetworkSubnets />\n");
+        xml.append("  <KnownProxies />\n");
+        xml.append("  <IgnoreVirtualInterfaces>false</IgnoreVirtualInterfaces>\n");
+        xml.append("  <VirtualInterfaceNames />\n");
+        xml.append("  <EnablePublishedServerUriByRequest>true</EnablePublishedServerUriByRequest>\n");
+        if (publishedServerUri != null) {
+            xml.append("  <PublishedServerUriBySubnet>\n");
+            xml.append("    <string>all=").append(publishedServerUri).append("</string>\n");
+            xml.append("  </PublishedServerUriBySubnet>\n");
+        } else {
+            xml.append("  <PublishedServerUriBySubnet />\n");
+        }
+        xml.append("</NetworkConfiguration>");
+        return xml.toString();
+    }
+
+    static String buildPublishedServerUri(String lanIp, String baseUrl) {
+        if (lanIp == null || lanIp.trim().isEmpty()) return null;
+        String base = baseUrl == null ? "" : baseUrl.trim();
+        if (base.endsWith("/")) base = base.substring(0, base.length() - 1);
+        if (!base.isEmpty() && !base.startsWith("/")) base = "/" + base;
+        return "http://" + lanIp.trim() + ":8096" + base;
     }
 
     public static void ensureNativeLibrarySymlinks() {
