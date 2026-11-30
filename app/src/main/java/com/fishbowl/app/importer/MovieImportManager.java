@@ -660,7 +660,7 @@ public final class MovieImportManager {
 
     private boolean triggerJellyfinScan() {
         try {
-            URL url = new URL(JELLYFIN_REFRESH_URL);
+            URL url = new URL(com.fishbowl.app.CaddyGateway.normalizeUrl(JELLYFIN_REFRESH_URL));
             HttpURLConnection conn = (HttpURLConnection) url.openConnection();
             conn.setRequestMethod("POST");
             conn.setConnectTimeout(3000);

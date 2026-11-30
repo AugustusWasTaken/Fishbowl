@@ -43,6 +43,10 @@ public class ManagedService {
             File f = new File(TermuxConstants.TERMUX_PREFIX_DIR, "bin/transmission-daemon");
             return f.exists();
         }
+        if ("gateway".equalsIgnoreCase(manifest.getId())) {
+            File f = new File(TermuxConstants.TERMUX_PREFIX_DIR, "bin/caddy");
+            return f.exists();
+        }
         if ("seerr".equalsIgnoreCase(manifest.getId())) {
             File f = new File(manifest.getExecutableOrDllPath());
             File nodeBin = new File(TermuxConstants.TERMUX_PREFIX_DIR, "bin/node");

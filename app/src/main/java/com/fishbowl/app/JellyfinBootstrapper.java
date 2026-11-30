@@ -253,6 +253,7 @@ public class JellyfinBootstrapper {
             if (!configDir.exists()) configDir.mkdirs();
 
             File networkXml = new File(configDir, "network.xml");
+            String baseUrl = CaddyGateway.enabled ? CaddyGateway.serviceBasePath(8096) : "";
             String xmlContent = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n"
                     + "<NetworkConfiguration xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" xmlns:xsd=\"http://www.w3.org/2001/XMLSchema\">\n"
                     + "  <RequireHttps>false</RequireHttps>\n"
@@ -260,6 +261,7 @@ public class JellyfinBootstrapper {
                     + "  <InternalHttpsPort>8920</InternalHttpsPort>\n"
                     + "  <PublicHttpPort>8096</PublicHttpPort>\n"
                     + "  <PublicHttpsPort>8920</PublicHttpsPort>\n"
+                    + "  <BaseUrl>" + baseUrl + "</BaseUrl>\n"
                     + "  <AutoRunWebApp>false</AutoRunWebApp>\n"
                     + "  <EnableRemoteAccess>true</EnableRemoteAccess>\n"
                     + "  <LocalNetworkAddresses />\n"

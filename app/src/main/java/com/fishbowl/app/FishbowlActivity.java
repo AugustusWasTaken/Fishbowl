@@ -1768,7 +1768,7 @@ public final class FishbowlActivity extends AppCompatActivity
         Button btnOpenReset = createPixelButton("OPEN RESET PAGE", Color.parseColor("#27272A"), Color.WHITE);
         btnOpenReset.setTextSize(10f);
         btnOpenReset.setOnClickListener(v -> {
-            String resetUrl = "http://127.0.0.1:8096/web/index.html#!/forgotpasswordpin.html";
+            String resetUrl = CaddyGateway.enabled ? "http://127.0.0.1:8080/jellyfin/web/index.html#!/forgotpasswordpin.html" : "http://127.0.0.1:8096/web/index.html#!/forgotpasswordpin.html";
             try {
                 Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse(resetUrl));
                 startActivity(i);
@@ -2265,11 +2265,11 @@ public final class FishbowlActivity extends AppCompatActivity
         // 1. DEFAULT Endpoint (192.0.0.2:8096) - Fixed / Carrier Default
         final String defaultIp = NetworkUtils.getDefaultIp();
         defaultIpValueText = new TextView(this);
-        defaultIpValueText.setText(defaultIp + ":8096");
+        defaultIpValueText.setText(jellyfinEndpoint(defaultIp));
         ImageView copyDefault = new ImageView(this);
         btnCopyDefaultIp = copyDefault;
         rowDefaultView = buildEndpointRow("default", "DEFAULT", defaultIpValueText, copyDefault, () -> {
-            copyUrlToClipboard("Default Endpoint", "http://" + defaultIp + ":8096");
+            copyUrlToClipboard("Default Endpoint", "http://" + jellyfinEndpoint(defaultIp));
         });
         View dotDefault = rowDefaultView.findViewWithTag("dot_default");
         setEndpointCopyState(copyDefault, rowDefaultView, dotDefault, true);
@@ -2286,11 +2286,11 @@ public final class FishbowlActivity extends AppCompatActivity
         final boolean lanOperable;
         if (activeLan != null) {
             lanLabel = activeLan.label.toUpperCase(Locale.ROOT);
-            lanVal = activeLan.ip + ":8096";
+            lanVal = jellyfinEndpoint(activeLan.ip);
             lanOperable = true;
         } else if (rawLan != null && !rawLan.isEmpty()) {
             lanLabel = "LAN";
-            lanVal = rawLan + ":8096";
+            lanVal = jellyfinEndpoint(rawLan);
             lanOperable = true;
         } else {
             lanLabel = "LAN";
@@ -2312,11 +2312,11 @@ public final class FishbowlActivity extends AppCompatActivity
         if (rawTailscale != null && !rawTailscale.isEmpty()) {
             clientEndpointsContainer.addView(createHairlineDivider());
             tailscaleIpValueText = new TextView(this);
-            tailscaleIpValueText.setText(rawTailscale + ":8096");
+            tailscaleIpValueText.setText(jellyfinEndpoint(rawTailscale));
             ImageView copyTailscale = new ImageView(this);
             btnCopyTailscaleIp = copyTailscale;
             rowTailscaleView = buildEndpointRow("tailscale", "TAILSCALE", tailscaleIpValueText, copyTailscale, () -> {
-                copyUrlToClipboard("Tailscale Endpoint", "http://" + rawTailscale + ":8096");
+                copyUrlToClipboard("Tailscale Endpoint", "http://" + jellyfinEndpoint(rawTailscale));
             });
             View dotTailscale = rowTailscaleView.findViewWithTag("dot_tailscale");
             setEndpointCopyState(copyTailscale, rowTailscaleView, dotTailscale, true);
@@ -4824,9 +4824,9 @@ public final class FishbowlActivity extends AppCompatActivity
         int defaultPort = svc.getManifest().getDefaultPort();
         String webPath = svc.getManifest().getWebPath();
         if (webPath == null) webPath = "/";
-        String localUrl = "http://127.0.0.1:" + defaultPort + (webPath.equals("/") ? "" : webPath);
+        String localUrl = serviceEndpoint(svc, "127.0.0.1");
         String rawLanIp = getRawLanIp();
-        String lanUrl = (rawLanIp != null) ? "http://" + rawLanIp + ":" + defaultPort + (webPath.equals("/") ? "" : webPath) : null;
+        String lanUrl = (rawLanIp != null) ? serviceEndpoint(svc, rawLanIp) : null;
         final String finalCopyUrl = lanUrl != null ? lanUrl : localUrl;
 
         LinearLayout epRow = new LinearLayout(this);
@@ -4846,7 +4846,7 @@ public final class FishbowlActivity extends AppCompatActivity
         epRow.setLayoutParams(epLp);
 
         TextView epText = new TextView(this);
-        epText.setText(lanUrl != null ? rawLanIp + ":" + defaultPort : "127.0.0.1:" + defaultPort);
+        epText.setText(lanUrl != null ? serviceEndpoint(svc, rawLanIp).replace("http://", "") : serviceEndpoint(svc, "127.0.0.1").replace("http://", ""));
         epText.setTextSize(10.5f);
         epText.setTypeface(Typeface.create(Typeface.MONOSPACE, Typeface.BOLD));
         epText.setTextColor(installed ? Color.WHITE : Color.parseColor("#71717A"));
@@ -5069,7 +5069,7 @@ public final class FishbowlActivity extends AppCompatActivity
         int defaultPort = svc.getManifest().getDefaultPort();
         String webPath = svc.getManifest().getWebPath();
         if (webPath == null) webPath = "/";
-        String localUrl = "http://127.0.0.1:" + defaultPort + (webPath.equals("/") ? "" : webPath);
+        String localUrl = serviceEndpoint(svc, "127.0.0.1");
 
         TextView lblUrl = new TextView(this);
         lblUrl.setText("NETWORK & LAN ACCESS URLS");
@@ -5175,7 +5175,13 @@ public final class FishbowlActivity extends AppCompatActivity
         final String copyCredVal;
         if ("jellyfin".equalsIgnoreCase(id)) {
             credVal = "Admin account created during initial setup";
-            copyCredVal = "http://127.0.0.1:8096";
+            copyCredVal = CaddyGateway.enabled ? "http://127.0.0.1:8080/jellyfin" : "http://127.0.0.1:8096";
+        } else if ("gateway".equalsIgnoreCase(id)) {
+            String gwPass = CaddyGateway.getPassword();
+            credVal = CaddyGateway.basicAuthEnabled
+                    ? "Username: " + CaddyGateway.getUsername() + "  |  Password: " + (gwPass != null ? gwPass : "(run gateway once to generate)")
+                    : "Auth disabled (open to your local network)";
+            copyCredVal = "http://127.0.0.1:8080/";
         } else if ("transmission".equalsIgnoreCase(id)) {
             credVal = "Username: fishbowl  |  Password: fishbowl";
             copyCredVal = "User: fishbowl | Password: fishbowl";
@@ -5186,7 +5192,7 @@ public final class FishbowlActivity extends AppCompatActivity
                 copyCredVal = seerrKey;
             } else {
                 credVal = "Jellyfin Single Sign-On (Admin user)";
-                copyCredVal = "http://127.0.0.1:5055";
+                copyCredVal = CaddyGateway.enabled ? "http://127.0.0.1:8080/seerr" : "http://127.0.0.1:5055";
             }
         } else {
             String apiKey = MediaServiceManager.getInstance(this).getServiceApiKey(id);
@@ -5195,7 +5201,7 @@ public final class FishbowlActivity extends AppCompatActivity
                 copyCredVal = apiKey;
             } else {
                 credVal = "Zero-Auth (Auto-generated on startup)";
-                copyCredVal = "http://127.0.0.1:" + svc.getManifest().getDefaultPort();
+                copyCredVal = serviceEndpoint(svc, "127.0.0.1");
             }
         }
 
@@ -5427,7 +5433,7 @@ public final class FishbowlActivity extends AppCompatActivity
         int defaultPort = svc.getManifest().getDefaultPort();
         String webPath = svc.getManifest().getWebPath();
         if (webPath == null) webPath = "/";
-        String url = "http://127.0.0.1:" + defaultPort + (webPath.equals("/") ? "" : webPath);
+        String url = serviceEndpoint(svc, "127.0.0.1");
         Intent intent = new Intent(this, JellyfinWebActivity.class);
         intent.putExtra(JellyfinWebActivity.EXTRA_URL, url);
         intent.putExtra(JellyfinWebActivity.EXTRA_TITLE, svc.getDisplayName());
@@ -6732,6 +6738,14 @@ public final class FishbowlActivity extends AppCompatActivity
         TERMUX_POOL_MAP.put("libandroid-support", "pool/main/liba/libandroid-support/libandroid-support_29-1_aarch64.deb");
         TERMUX_POOL_MAP.put("ncurses", "pool/main/n/ncurses/ncurses_6.6.20260307+really6.5.20250830_aarch64.deb");
         TERMUX_POOL_MAP.put("readline", "pool/main/r/readline/readline_8.3.6_aarch64.deb");
+        TERMUX_POOL_MAP.put("caddy", "pool/main/c/caddy/caddy_2.11.9_aarch64.deb");
+        TERMUX_POOL_MAP.put("libandroid-glob", "pool/main/liba/libandroid-glob/libandroid-glob_0.6-3_aarch64.deb");
+        TERMUX_POOL_MAP.put("libiconv", "pool/main/libi/libiconv/libiconv_1.19.1_aarch64.deb");
+        TERMUX_POOL_MAP.put("liblmdb", "pool/main/libl/liblmdb/liblmdb_1.0.3_aarch64.deb");
+        TERMUX_POOL_MAP.put("librsync", "pool/main/libr/librsync/librsync_2.3.4-1_aarch64.deb");
+        TERMUX_POOL_MAP.put("libxml2", "pool/main/libx/libxml2/libxml2_2.15.4-1_aarch64.deb");
+        TERMUX_POOL_MAP.put("libyaml", "pool/main/liby/libyaml/libyaml_0.2.7_aarch64.deb");
+        TERMUX_POOL_MAP.put("pcre2", "pool/main/p/pcre2/pcre2_10.49_aarch64.deb");
     }
 
     private static final Map<String, String> sDynamicDebRelPathCache = new HashMap<>();
@@ -7189,6 +7203,29 @@ public final class FishbowlActivity extends AppCompatActivity
         cacheDeb.delete();
     }
 
+    private static String jellyfinEndpoint(String host) {
+        return CaddyGateway.enabled ? host + ":8080/jellyfin" : host + ":8096";
+    }
+
+    private String serviceEndpoint(ManagedService svc, String host) {
+        int port = svc.getManifest().getDefaultPort();
+        String webPath = svc.getManifest().getWebPath();
+        if (webPath == null) webPath = "/";
+        if (CaddyGateway.enabled) {
+            String route = CaddyGateway.gatewayRoute(port);
+            if (!route.isEmpty()) {
+                if (webPath.equals("/") || webPath.startsWith(route + "/")) {
+                    return "http://" + host + ":8080" + (webPath.equals("/") ? route : webPath);
+                }
+                return "http://" + host + ":8080" + route + webPath;
+            }
+            if (port == CaddyGateway.PORT) {
+                return "http://" + host + ":8080" + (webPath.equals("/") ? "" : webPath);
+            }
+        }
+        return "http://" + host + ":" + port + (webPath.equals("/") ? "" : webPath);
+    }
+
     private void performServiceInstallSync(ManagedService svc, OledProgressDialog progress) throws Exception {
         if (progress != null && progress.isCancelled()) {
             throw new InterruptedException("Installation cancelled");
@@ -7350,6 +7387,27 @@ public final class FishbowlActivity extends AppCompatActivity
 
             MediaServiceManager.getInstance(this).ensureServiceConfigSanitized("transmission");
             MediaServiceManager.getInstance(this).autoWireStack(null);
+            svc.reconcileInstalledState();
+            return;
+        }
+
+        if ("gateway".equalsIgnoreCase(id)) {
+            String[] gwDeps = {"ca-certificates", "libandroid-glob", "libiconv", "liblmdb",
+                    "librsync", "libxml2", "libyaml", "pcre2", "openssl", "caddy"};
+            for (String dep : gwDeps) {
+                if (progress != null && progress.isCancelled()) {
+                    throw new InterruptedException("Installation cancelled");
+                }
+                downloadAndInstallDebPackage(dep, prefix, progress, "Installing Web Gateway (" + dep + ")...");
+            }
+            File caddyBin = new File(prefix, "bin/caddy");
+            if (caddyBin.exists()) {
+                caddyBin.setExecutable(true, false);
+                try { android.system.Os.chmod(caddyBin.getAbsolutePath(), 0755); } catch (Throwable ignored) {}
+            }
+            CaddyGateway.setEnabled(true);
+            CaddyGateway.ensureConfig(this);
+            MediaServiceManager.getInstance(this).applyGatewayBaseUrls();
             svc.reconcileInstalledState();
             return;
         }
@@ -7830,7 +7888,7 @@ public final class FishbowlActivity extends AppCompatActivity
             int port = (s.getManifest() != null) ? s.getManifest().getDefaultPort() : 0;
             long reqMb = (s.getManifest() != null) ? s.getManifest().getStorageRequiredMb() : 0;
             TextView descTv = new TextView(this);
-            descTv.setText("Port " + port + " â€¢ ~" + reqMb + " MB");
+            descTv.setText("Port " + port + " • ~" + reqMb + " MB");
             descTv.setTextSize(10f);
             descTv.setTextColor(Color.parseColor("#71717A"));
             textCol.addView(descTv);
@@ -8024,7 +8082,7 @@ public final class FishbowlActivity extends AppCompatActivity
             textCol.addView(nameTv);
 
             TextView statusTv = new TextView(this);
-            statusTv.setText(s.isRunning() ? "Running â€¢ Port " + s.getManifest().getDefaultPort() : "Stopped");
+            statusTv.setText(s.isRunning() ? "Running • Port " + s.getManifest().getDefaultPort() : "Stopped");
             statusTv.setTextSize(10f);
             statusTv.setTextColor(s.isRunning() ? Color.parseColor("#34D399") : Color.parseColor("#71717A"));
             textCol.addView(statusTv);
@@ -12514,14 +12572,14 @@ public final class FishbowlActivity extends AppCompatActivity
                 lanIpValueText.setTextColor(Color.parseColor("#71717A"));
                 setEndpointCopyState(btnCopyLanIp, rowLanView, dotLan, false);
             } else {
-                lanIpValueText.setText(rawLan + ":8096");
+                lanIpValueText.setText(jellyfinEndpoint(rawLan));
                 lanIpValueText.setTextColor(Color.parseColor("#E4E4E7"));
                 setEndpointCopyState(btnCopyLanIp, rowLanView, dotLan, true);
             }
         }
         if (localIpValueText != null) {
             View dotLocal = (rowLocalView != null) ? rowLocalView.findViewWithTag("dot_local") : null;
-            localIpValueText.setText("127.0.0.1:8096");
+            localIpValueText.setText(jellyfinEndpoint("127.0.0.1"));
             localIpValueText.setTextColor(Color.parseColor("#E4E4E7"));
             setEndpointCopyState(btnCopyLocalIp, rowLocalView, dotLocal, true);
         }
@@ -12532,7 +12590,7 @@ public final class FishbowlActivity extends AppCompatActivity
                 tailscaleIpValueText.setTextColor(Color.parseColor("#71717A"));
                 setEndpointCopyState(btnCopyTailscaleIp, rowTailscaleView, dotTailscale, false);
             } else {
-                tailscaleIpValueText.setText(rawTailscale + ":8096");
+                tailscaleIpValueText.setText(jellyfinEndpoint(rawTailscale));
                 tailscaleIpValueText.setTextColor(Color.parseColor("#E4E4E7"));
                 setEndpointCopyState(btnCopyTailscaleIp, rowTailscaleView, dotTailscale, true);
             }

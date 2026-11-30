@@ -48,3 +48,7 @@ Thumbs.db
 
 # Showcase website
 website/
+/repo example/
+
+# Local scratch/debug artifacts
+/forked fix/

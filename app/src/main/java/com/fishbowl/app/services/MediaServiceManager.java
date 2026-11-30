@@ -8,6 +8,7 @@ import android.os.Looper;
 import android.system.Os;
 import android.util.Log;
 
+import com.fishbowl.app.CaddyGateway;
 import com.fishbowl.app.JellyfinController;
 import com.fishbowl.app.MediaStorageManager;
 import com.fishbowl.app.model.ManagedService;
@@ -105,6 +106,14 @@ public class MediaServiceManager implements ServiceLifecycleContract, ServiceReg
     private final ProcessExitSupervisor processExitSupervisor = new ProcessExitSupervisor();
     private final ExecutorService processExitExecutor = processExitSupervisor.getPrimaryExecutor();
     private final java.util.concurrent.ScheduledExecutorService dedupScheduler = Executors.newSingleThreadScheduledExecutor();
+    // Serializes stack auto-wiring. Concurrent runs would both read an empty config/movie
+    // list and then race to insert the same rows, causing SQLite UNIQUE constraint failures
+    // (Config.Key, MovieMetadata.TmdbId) and duplicate custom formats.
+    private final ExecutorService autoWireExecutor = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "Fishbowl-AutoWireWorker");
+        t.setDaemon(true);
+        return t;
+    });
         private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final ServiceHealthMonitor healthMonitor = new ServiceHealthMonitor();
     private volatile boolean isBridgeInitialized = false;
@@ -253,7 +262,7 @@ public class MediaServiceManager implements ServiceLifecycleContract, ServiceReg
         Log.i(TAG, "[LMKRecovery] Scheduling staggered background cold-start for persisted services: " + active);
         serviceExecutor.execute(() -> {
             try {
-                String[] startOrder = {"transmission", "prowlarr", "jackett", "radarr", "sonarr", "lidarr", "seerr", "bazarr"};
+                String[] startOrder = {"transmission", "prowlarr", "jackett", "radarr", "sonarr", "lidarr", "seerr", "bazarr", "gateway"};
                 for (String sid : startOrder) {
                     if (!active.contains(sid)) continue;
                     try {
@@ -387,6 +396,7 @@ public class MediaServiceManager implements ServiceLifecycleContract, ServiceReg
 
     private MediaServiceManager(Context context) {
         this.appContext = context;
+        CaddyGateway.refresh();
         registerDefaultManifests();
         deploySeerrServiceIfNeeded();
         deployFpcalcIfNeeded();
@@ -612,6 +622,29 @@ public class MediaServiceManager implements ServiceLifecycleContract, ServiceReg
                 24
         );
         services.put(jackett.getId(), new ManagedService(jackett));
+
+        // 8. Web Gateway: Caddy reverse proxy exposing every service under
+        //    a single port as a path (http://host:8080/jellyfin, /sonarr, ...).
+        ServiceManifest gateway = new ServiceManifest(
+                CaddyGateway.SERVICE_ID,
+                "Web Gateway",
+                "Network",
+                "2.11.9",
+                "Caddy reverse proxy exposing all services on one port with per-service path routing.",
+                CaddyGateway.PORT,
+                CaddyGateway.HEALTH_PATH,
+                "/",
+                new File(prefix, "bin").getAbsolutePath(),
+                new File(prefix, "bin/caddy").getAbsolutePath(),
+                CaddyGateway.getConfigDir().getAbsolutePath(),
+                CaddyGateway.getConfigDir().getAbsolutePath(),
+                new File(CaddyGateway.getConfigDir(), "logs").getAbsolutePath(),
+                "Caddy 2.11.9 ARM64",
+                false,
+                50,
+                24
+        );
+        services.put(gateway.getId(), new ManagedService(gateway));
     }
 
     public synchronized void deploySeerrServiceIfNeeded() {
@@ -1176,6 +1209,22 @@ public class MediaServiceManager implements ServiceLifecycleContract, ServiceReg
                             "-f",
                             "-g", configDir.getAbsolutePath()
                     );
+                } else if ("gateway".equalsIgnoreCase(id)) {
+                    // Caddy reverse proxy gateway
+                    if (targetDllOrBin.exists()) {
+                        targetDllOrBin.setExecutable(true, false);
+                        try {
+                            android.system.Os.chmod(targetDllOrBin.getAbsolutePath(), 0755);
+                        } catch (Throwable ignored) {}
+                    }
+                    CaddyGateway.setEnabled(true);
+                    CaddyGateway.ensureConfig(appContext);
+                    pb = new ProcessBuilder(
+                            targetDllOrBin.getAbsolutePath(),
+                            "run",
+                            "--config", CaddyGateway.getCaddyfile().getAbsolutePath(),
+                            "--adapter", "caddyfile"
+                    );
                 } else {
                     if (targetDllOrBin.exists()) {
                         targetDllOrBin.setExecutable(true, false);
@@ -1193,6 +1242,12 @@ public class MediaServiceManager implements ServiceLifecycleContract, ServiceReg
                 env.put("DOTNET_ROOT", new File(prefix, "lib/dotnet").getAbsolutePath());
                 env.put("DOTNET_ROLL_FORWARD", "Major");
                 env.put("TMPDIR", tmpDir.getAbsolutePath());
+                if ("gateway".equalsIgnoreCase(id)) {
+                    env.put("XDG_CONFIG_HOME", new File(home, ".config").getAbsolutePath());
+                    env.put("XDG_DATA_HOME", new File(home, ".local/share").getAbsolutePath());
+                    env.put("XDG_CACHE_HOME", new File(home, ".cache").getAbsolutePath());
+                    env.put("XDG_STATE_HOME", new File(home, ".local/state").getAbsolutePath());
+                }
                 if ("bazarr".equalsIgnoreCase(id)) {
                     File customLibs = new File(home, "services/bazarr/custom_libs");
                     File libs = new File(home, "services/bazarr/libs");
@@ -1286,7 +1341,8 @@ public class MediaServiceManager implements ServiceLifecycleContract, ServiceReg
                                 || "radarr".equalsIgnoreCase(id)
                                 || "prowlarr".equalsIgnoreCase(id)
                                 || "lidarr".equalsIgnoreCase(id)
-                                || "jackett".equalsIgnoreCase(id);
+                                || "jackett".equalsIgnoreCase(id)
+                                || "gateway".equalsIgnoreCase(id);
                         int targetPriority = isInteractiveWebStack
                                 ? android.os.Process.THREAD_PRIORITY_DEFAULT
                                 : android.os.Process.THREAD_PRIORITY_BACKGROUND;
@@ -1630,6 +1686,9 @@ public class MediaServiceManager implements ServiceLifecycleContract, ServiceReg
             }
 
             Log.i(TAG, "[ServiceManager] Uninstalling service: " + ms.getDisplayName() + " (purgeConfig=" + purgeConfig + ")");
+            if ("gateway".equalsIgnoreCase(id)) {
+                CaddyGateway.setEnabled(false);
+            }
             ms.setUserStopped(true);
             ms.resetCrashCount();
             ms.setState(ServiceState.STOPPING);
@@ -1729,6 +1788,10 @@ public class MediaServiceManager implements ServiceLifecycleContract, ServiceReg
             ms.appendLog("Service uninstalled and storage reclaimed.");
             notifyListeners(id, ServiceState.NOT_INSTALLED);
             Log.i(TAG, "[ServiceManager] " + ms.getDisplayName() + " uninstalled successfully.");
+
+            if ("gateway".equalsIgnoreCase(id)) {
+                applyGatewayBaseUrls();
+            }
 
             // Resynchronize media stack auto-wiring in background after service removal
             autoWireStack(null);
@@ -1905,6 +1968,7 @@ public class MediaServiceManager implements ServiceLifecycleContract, ServiceReg
 
     public void shutdown() {
         serviceExecutor.shutdown();
+        autoWireExecutor.shutdown();
         processLogExecutor.shutdown();
         processExitSupervisor.shutdown();
         dedupScheduler.shutdown();
@@ -2151,6 +2215,8 @@ public class MediaServiceManager implements ServiceLifecycleContract, ServiceReg
             } else if ("seerr".equalsIgnoreCase(serviceId)) {
                 killProcessByPattern("seerr");
                 killProcessByPattern("dist/index.js");
+            } else if ("gateway".equalsIgnoreCase(serviceId)) {
+                killProcessByPattern("caddy");
             }
         }
 
@@ -2183,7 +2249,7 @@ public class MediaServiceManager implements ServiceLifecycleContract, ServiceReg
     public int reclaimAllZombiePorts() {
         int reclaimedCount = 0;
         int[] ports = {8096, 7878, 8989, 9696, 9117, 9091, 5055, 6767, 8686};
-        String[] ids = {"jellyfin", "radarr", "sonarr", "prowlarr", "jackett", "transmission", "seerr", "bazarr", "lidarr"};
+        String[] ids = {"jellyfin", "radarr", "sonarr", "prowlarr", "jackett", "transmission", "seerr", "bazarr", "lidarr", "gateway"};
         for (int i = 0; i < ports.length; i++) {
             int port = ports[i];
             String id = ids[i];
@@ -2459,6 +2525,7 @@ public class MediaServiceManager implements ServiceLifecycleContract, ServiceReg
     private void createInitialConfigXml(File configXml, String baseName, int port) {
         try {
             String apiKey = java.util.UUID.randomUUID().toString().replace("-", "");
+            String urlBase = CaddyGateway.enabled ? CaddyGateway.serviceBasePath(port) : "";
             String xml = "<Config>\n" +
                     "  <BindAddress>0.0.0.0</BindAddress>\n" +
                     "  <Port>" + port + "</Port>\n" +
@@ -2471,7 +2538,7 @@ public class MediaServiceManager implements ServiceLifecycleContract, ServiceReg
                     "  <TrustedNetworks>192.168.0.0/16, 10.0.0.0/8, 172.16.0.0/12, 192.0.0.0/8, 127.0.0.1/32</TrustedNetworks>\n" +
                     "  <Branch>master</Branch>\n" +
                     "  <LogLevel>info</LogLevel>\n" +
-                    "  <UrlBase></UrlBase>\n" +
+                    "  <UrlBase>" + urlBase + "</UrlBase>\n" +
                     "  <InstanceName>" + baseName + "</InstanceName>\n" +
                     "</Config>\n";
             try (FileOutputStream fos = new FileOutputStream(configXml)) {
@@ -2484,6 +2551,11 @@ public class MediaServiceManager implements ServiceLifecycleContract, ServiceReg
     }
 
     public void ensureServiceConfigSanitized(String serviceId) {
+        if ("gateway".equalsIgnoreCase(serviceId)) {
+            CaddyGateway.refresh();
+            CaddyGateway.ensureConfig(appContext);
+            return;
+        }
         if ("transmission".equalsIgnoreCase(serviceId)) {
             File home = TermuxConstants.TERMUX_HOME_DIR;
             sanitizeTransmissionConfig(new File(home, ".config/transmission-daemon"));
@@ -2519,6 +2591,47 @@ public class MediaServiceManager implements ServiceLifecycleContract, ServiceReg
             } else {
                 createInitialConfigXml(configXml, baseName, port);
             }
+        }
+    }
+
+    /**
+     * Applies the current gateway mode to every service config (Base/UrlBase) and
+     * restarts running services so they pick up the change. Safe to call after the
+     * gateway is installed or uninstalled.
+     */
+    public void applyGatewayBaseUrls() {
+        CaddyGateway.refresh();
+        try {
+            com.fishbowl.app.JellyfinBootstrapper.ensureJellyfinNetworkXml();
+        } catch (Throwable ignored) {}
+        String[] ids = {"radarr", "sonarr", "prowlarr", "lidarr", "bazarr"};
+        for (String id : ids) {
+            try {
+                ensureServiceConfigSanitized(id);
+            } catch (Throwable t) {
+                Log.w(TAG, "Gateway base URL update failed for " + id + ": " + t.getMessage());
+            }
+        }
+        String[] restartIds = {"radarr", "sonarr", "prowlarr", "lidarr", "bazarr"};
+        for (String id : restartIds) {
+            ManagedService s = services.get(id);
+            if (s == null || !s.isInstalled()) continue;
+            boolean running = s.isRunning() || isPortOccupied(s.getManifest().getDefaultPort());
+            if (!running) continue;
+            try {
+                restartService(id);
+            } catch (Throwable t) {
+                Log.w(TAG, "Gateway restart failed for " + id + ": " + t.getMessage());
+            }
+        }
+        try {
+            com.fishbowl.app.JellyfinController jc = com.fishbowl.app.JellyfinController.getInstance();
+            if (jc.getState() == com.fishbowl.app.JellyfinController.State.RUNNING
+                    || jc.getState() == com.fishbowl.app.JellyfinController.State.STARTING) {
+                jc.restart(appContext);
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "Gateway restart failed for jellyfin: " + t.getMessage());
         }
     }
 
@@ -2623,16 +2736,20 @@ public class MediaServiceManager implements ServiceLifecycleContract, ServiceReg
             String radarrKey = readApiKey(new File(home, ".config/Radarr/config.xml"));
             String sonarrKey = readApiKey(new File(home, ".config/Sonarr/config.xml"));
 
+            String bazarrBase = CaddyGateway.enabled ? "/bazarr" : "/";
+            String radarrBase = CaddyGateway.enabled ? "/radarr" : "/";
+            String sonarrBase = CaddyGateway.enabled ? "/sonarr" : "/";
+
             if (!configFile.exists()) {
                 StringBuilder yaml = new StringBuilder();
                 yaml.append("---\n");
                 yaml.append("auth:\n  apikey: ").append(java.util.UUID.randomUUID().toString().replace("-", "")).append("\n  type: null\n");
-                yaml.append("general:\n  ip: 0.0.0.0\n  port: 6767\n  use_radarr: true\n  use_sonarr: true\n");
+                yaml.append("general:\n  ip: 0.0.0.0\n  port: 6767\n  use_radarr: true\n  use_sonarr: true\n  base_url: ").append(bazarrBase).append("\n");
                 if (radarrKey != null) {
-                    yaml.append("radarr:\n  apikey: '").append(radarrKey).append("'\n  ip: 127.0.0.1\n  port: 7878\n  ssl: false\n  base_url: /\n");
+                    yaml.append("radarr:\n  apikey: '").append(radarrKey).append("'\n  ip: 127.0.0.1\n  port: 7878\n  ssl: false\n  base_url: ").append(radarrBase).append("\n");
                 }
                 if (sonarrKey != null) {
-                    yaml.append("sonarr:\n  apikey: '").append(sonarrKey).append("'\n  ip: 127.0.0.1\n  port: 8989\n  ssl: false\n  base_url: /\n");
+                    yaml.append("sonarr:\n  apikey: '").append(sonarrKey).append("'\n  ip: 127.0.0.1\n  port: 8989\n  ssl: false\n  base_url: ").append(sonarrBase).append("\n");
                 }
                 try (FileOutputStream fos = new FileOutputStream(configFile)) {
                     fos.write(yaml.toString().getBytes(StandardCharsets.UTF_8));
@@ -2653,15 +2770,41 @@ public class MediaServiceManager implements ServiceLifecycleContract, ServiceReg
                     content = content.replaceAll("(?m)^(\\s*type:).*$", "$1 null");
                     changed = true;
                 }
+                String based = setYamlSectionBaseUrl(content, "general", bazarrBase);
+                based = setYamlSectionBaseUrl(based, "radarr", radarrBase);
+                based = setYamlSectionBaseUrl(based, "sonarr", sonarrBase);
+                if (!based.equals(content)) {
+                    content = based;
+                    changed = true;
+                }
                 if (changed) {
                     try (FileOutputStream fos = new FileOutputStream(configFile)) {
                         fos.write(content.getBytes(StandardCharsets.UTF_8));
                     }
-                    Log.i(TAG, "[ConfigSanitizer] Synchronized Bazarr config.yaml with Radarr/Sonarr API keys");
+                    Log.i(TAG, "[ConfigSanitizer] Synchronized Bazarr config.yaml with Radarr/Sonarr API keys & gateway base URLs");
                 }
             }
         } catch (Throwable t) {
             Log.w(TAG, "[ConfigSanitizer] Failed to sanitize Bazarr config: " + t.getMessage());
+        }
+    }
+
+    private static String setYamlSectionBaseUrl(String yaml, String section, String value) {
+        try {
+            java.util.regex.Pattern p = java.util.regex.Pattern.compile("(?ms)^(" + java.util.regex.Pattern.quote(section) + ":\\s*\\n)(.*?)(?=^\\S|\\z)");
+            java.util.regex.Matcher m = p.matcher(yaml);
+            if (!m.find()) return yaml;
+            String body = m.group(2);
+            if (body.contains("base_url:")) {
+                String replaced = body.replaceAll("(?m)^(\\s*base_url:).*$", "$1 " + value);
+                if (replaced.equals(body)) return yaml;
+                body = replaced;
+            } else {
+                body = body + "  base_url: " + value + "\n";
+            }
+            return yaml.substring(0, m.start()) + m.group(1) + body + yaml.substring(m.end());
+        } catch (Throwable t) {
+            return yaml;
         }
     }
 
@@ -2928,6 +3071,23 @@ public class MediaServiceManager implements ServiceLifecycleContract, ServiceReg
                 }
             }
 
+            int svcPort = 0;
+            try {
+                int ps = updated.indexOf("<Port>");
+                if (ps >= 0) {
+                    int pe = updated.indexOf("</Port>", ps);
+                    if (pe > ps) svcPort = Integer.parseInt(updated.substring(ps + 6, pe).trim());
+                }
+            } catch (Throwable ignored) {}
+            String desiredBase = CaddyGateway.enabled ? CaddyGateway.serviceBasePath(svcPort) : "";
+            if (updated.contains("<UrlBase>")) {
+                if (!updated.contains("<UrlBase>" + desiredBase + "</UrlBase>")) {
+                    updated = updated.replaceAll("<UrlBase>.*?</UrlBase>", "<UrlBase>" + desiredBase + "</UrlBase>");
+                }
+            } else if (updated.contains("</Config>")) {
+                updated = updated.replace("</Config>", "  <UrlBase>" + desiredBase + "</UrlBase>\n</Config>");
+            }
+
             if (!updated.equals(content)) {
                 try (FileOutputStream fos = new FileOutputStream(configXml)) {
                     fos.write(updated.getBytes(StandardCharsets.UTF_8));
@@ -3161,7 +3321,7 @@ public class MediaServiceManager implements ServiceLifecycleContract, ServiceReg
                 long deadline = System.currentTimeMillis() + timeoutMs;
                 while (System.currentTimeMillis() < deadline) {
                     if (jc.getState() == JellyfinController.State.RUNNING && isPortOccupied(8096)) {
-                        String url = "http://127.0.0.1:8096/web/";
+                        String url = CaddyGateway.normalizeUrl("http://127.0.0.1:8096/web/");
                         mainHandler.post(() -> callback.onReady(url));
                         return;
                     }
@@ -3192,7 +3352,7 @@ public class MediaServiceManager implements ServiceLifecycleContract, ServiceReg
                     int port = ms.getManifest().getDefaultPort();
                     String webPath = ms.getManifest().getWebPath();
                     if (webPath == null) webPath = "/";
-                    String targetUrl = "http://127.0.0.1:" + port + (webPath.equals("/") ? "" : webPath);
+                    String targetUrl = CaddyGateway.normalizeUrl("http://127.0.0.1:" + port + (webPath.equals("/") ? "" : webPath));
                     mainHandler.post(() -> callback.onReady(targetUrl));
                     return;
                 }
@@ -3202,7 +3362,7 @@ public class MediaServiceManager implements ServiceLifecycleContract, ServiceReg
                         ms.setState(ServiceState.API_READY);
                         String webPath = ms.getManifest().getWebPath();
                         if (webPath == null) webPath = "/";
-                        String targetUrl = "http://127.0.0.1:" + defaultPort + (webPath.equals("/") ? "" : webPath);
+                        String targetUrl = CaddyGateway.normalizeUrl("http://127.0.0.1:" + defaultPort + (webPath.equals("/") ? "" : webPath));
                         mainHandler.post(() -> callback.onReady(targetUrl));
                         return;
                     }
@@ -3263,7 +3423,7 @@ public class MediaServiceManager implements ServiceLifecycleContract, ServiceReg
     public void startAllServices() {
         serviceExecutor.execute(() -> {
             ensureForegroundServiceActive();
-            String[] startOrder = {"jellyfin", "transmission", "prowlarr", "jackett", "radarr", "sonarr", "lidarr", "seerr", "bazarr"};
+            String[] startOrder = {"jellyfin", "transmission", "prowlarr", "jackett", "radarr", "sonarr", "lidarr", "seerr", "bazarr", "gateway"};
             for (String id : startOrder) {
                 ManagedService svc = services.get(id);
                 if (svc != null && svc.isEnabled() && !svc.isBlocked() && svc.isInstalled() && !svc.isRunning()) {
@@ -3313,7 +3473,7 @@ public class MediaServiceManager implements ServiceLifecycleContract, ServiceReg
     public void startCompanionServices() {
         serviceExecutor.execute(() -> {
             ensureForegroundServiceActive();
-            String[] startOrder = {"transmission", "prowlarr", "jackett", "radarr", "sonarr", "lidarr", "seerr", "bazarr"};
+            String[] startOrder = {"transmission", "prowlarr", "jackett", "radarr", "sonarr", "lidarr", "seerr", "bazarr", "gateway"};
             for (String id : startOrder) {
                 ManagedService svc = services.get(id);
                 if (svc != null && svc.isEnabled() && !svc.isBlocked() && svc.isInstalled() && !svc.isRunning()) {
@@ -3335,7 +3495,7 @@ public class MediaServiceManager implements ServiceLifecycleContract, ServiceReg
      * Strictly does NOT stop Jellyfin core server.
      */
     public void stopCompanionServices() {
-        for (String cid : new String[]{"transmission", "prowlarr", "jackett", "radarr", "sonarr", "lidarr", "seerr", "bazarr"}) {
+        for (String cid : new String[]{"transmission", "prowlarr", "jackett", "radarr", "sonarr", "lidarr", "seerr", "bazarr", "gateway"}) {
             recordServiceActive(cid, false);
         }
         serviceExecutor.execute(() -> {
@@ -3376,7 +3536,7 @@ public class MediaServiceManager implements ServiceLifecycleContract, ServiceReg
             }
 
             // 2. Selectively restore only companion services present in targetIds
-            String[] companionOrder = {"transmission", "prowlarr", "jackett", "radarr", "sonarr", "lidarr", "seerr", "bazarr"};
+            String[] companionOrder = {"transmission", "prowlarr", "jackett", "radarr", "sonarr", "lidarr", "seerr", "bazarr", "gateway"};
             for (String id : companionOrder) {
                 if (!targetIds.contains(id)) continue;
                 ManagedService svc = services.get(id);
@@ -3435,7 +3595,7 @@ public class MediaServiceManager implements ServiceLifecycleContract, ServiceReg
      * discovering and importing existing library media, and connecting download clients/indexers.
      */
     public void wireService(String serviceId, AutoWireCallback callback) {
-        serviceExecutor.execute(() -> {
+        autoWireExecutor.execute(() -> {
             StringBuilder log = new StringBuilder();
             boolean ok = true;
             try {
@@ -4018,6 +4178,9 @@ public class MediaServiceManager implements ServiceLifecycleContract, ServiceReg
             if (postResp != null && postResp.startsWith("{")) {
                 JSONObject created = new JSONObject(postResp);
                 formatIds.put(name, created.getInt("id"));
+            } else {
+                Integer existingId = findCustomFormatId("http://127.0.0.1:7878/api/v3/customformat?apiKey=" + apiKey, name);
+                if (existingId != null) formatIds.put(name, existingId);
             }
         } catch (Throwable t) {
             Log.w(TAG, "ensureRadarrCustomFormat " + name + " error: " + t.getMessage());
@@ -4063,6 +4226,9 @@ public class MediaServiceManager implements ServiceLifecycleContract, ServiceReg
             if (postResp != null && postResp.startsWith("{")) {
                 JSONObject created = new JSONObject(postResp);
                 formatIds.put(name, created.getInt("id"));
+            } else {
+                Integer existingId = findCustomFormatId("http://127.0.0.1:8989/api/v3/customformat?apiKey=" + apiKey, name);
+                if (existingId != null) formatIds.put(name, existingId);
             }
         } catch (Throwable t) {
             Log.w(TAG, "ensureSonarrCustomFormat " + name + " error: " + t.getMessage());
@@ -4114,6 +4280,9 @@ public class MediaServiceManager implements ServiceLifecycleContract, ServiceReg
             if (postResp != null && postResp.startsWith("{")) {
                 JSONObject created = new JSONObject(postResp);
                 formatIds.put(name, created.getInt("id"));
+            } else {
+                Integer existingId = findCustomFormatId("http://127.0.0.1:7878/api/v3/customformat?apiKey=" + apiKey, name);
+                if (existingId != null) formatIds.put(name, existingId);
             }
         } catch (Throwable t) {
             Log.w(TAG, "ensureRadarrSizeLimitCustomFormat " + name + " error: " + t.getMessage());
@@ -4165,10 +4334,29 @@ public class MediaServiceManager implements ServiceLifecycleContract, ServiceReg
             if (postResp != null && postResp.startsWith("{")) {
                 JSONObject created = new JSONObject(postResp);
                 formatIds.put(name, created.getInt("id"));
+            } else {
+                Integer existingId = findCustomFormatId("http://127.0.0.1:8989/api/v3/customformat?apiKey=" + apiKey, name);
+                if (existingId != null) formatIds.put(name, existingId);
             }
         } catch (Throwable t) {
             Log.w(TAG, "ensureSonarrSizeLimitCustomFormat " + name + " error: " + t.getMessage());
         }
+    }
+
+    private Integer findCustomFormatId(String listUrl, String name) {
+        try {
+            String cfResp = httpGet(listUrl);
+            if (cfResp != null && cfResp.startsWith("[")) {
+                JSONArray arr = new JSONArray(cfResp);
+                for (int i = 0; i < arr.length(); i++) {
+                    JSONObject cf = arr.getJSONObject(i);
+                    if (name.equalsIgnoreCase(cf.optString("name", ""))) {
+                        return cf.getInt("id");
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+        return null;
     }
 
     private void applyFormatScore(JSONArray formatItems, Integer formatId, int score) {
@@ -4190,6 +4378,7 @@ public class MediaServiceManager implements ServiceLifecycleContract, ServiceReg
     }
 
     private String postJsonWithResponse(String urlStr, String jsonBody) {
+        urlStr = CaddyGateway.normalizeUrl(urlStr);
         HttpURLConnection conn = null;
         try {
             URL url = new URL(urlStr);
@@ -4924,6 +5113,7 @@ public class MediaServiceManager implements ServiceLifecycleContract, ServiceReg
 
             String existingMoviesJson = httpGet("http://127.0.0.1:" + port + "/api/v3/movie?apiKey=" + apiKey);
             Set<String> trackedTitles = new HashSet<>();
+            Set<Integer> trackedTmdbIds = new HashSet<>();
             if (existingMoviesJson != null && existingMoviesJson.startsWith("[")) {
                 JSONArray exArr = new JSONArray(existingMoviesJson);
                 for (int i = 0; i < exArr.length(); i++) {
@@ -4932,6 +5122,8 @@ public class MediaServiceManager implements ServiceLifecycleContract, ServiceReg
                     if (!t.isEmpty()) trackedTitles.add(t);
                     String folder = m.optString("folderName", "").toLowerCase(Locale.ROOT);
                     if (!folder.isEmpty()) trackedTitles.add(folder);
+                    int tmdb = m.optInt("tmdbId", -1);
+                    if (tmdb > 0) trackedTmdbIds.add(tmdb);
                 }
             }
 
@@ -4959,6 +5151,9 @@ public class MediaServiceManager implements ServiceLifecycleContract, ServiceReg
                     JSONArray results = new JSONArray(lookupJson);
                     if (results.length() > 0) {
                         JSONObject movie = results.getJSONObject(0);
+                        int tmdbId = movie.optInt("tmdbId", -1);
+                        if (tmdbId > 0 && trackedTmdbIds.contains(tmdbId)) continue;
+                        if (tmdbId > 0) trackedTmdbIds.add(tmdbId);
                         movie.put("qualityProfileId", defaultQualityProfileId);
                         movie.put("rootFolderPath", moviesDir.getAbsolutePath());
                         String moviePath = item.isDirectory() ? item.getAbsolutePath() : new File(moviesDir, movie.optString("title", itemName)).getAbsolutePath();
@@ -4999,12 +5194,17 @@ public class MediaServiceManager implements ServiceLifecycleContract, ServiceReg
 
             String existingSeriesJson = httpGet("http://127.0.0.1:" + port + "/api/v3/series?apiKey=" + apiKey);
             Set<String> trackedTitles = new HashSet<>();
+            Set<Integer> trackedTvdbIds = new HashSet<>();
             if (existingSeriesJson != null && existingSeriesJson.startsWith("[")) {
                 JSONArray exArr = new JSONArray(existingSeriesJson);
                 for (int i = 0; i < exArr.length(); i++) {
                     JSONObject s = exArr.getJSONObject(i);
                     String t = s.optString("title", "").toLowerCase(Locale.ROOT);
                     if (!t.isEmpty()) trackedTitles.add(t);
+                    String slug = s.optString("titleSlug", "").toLowerCase(Locale.ROOT);
+                    if (!slug.isEmpty()) trackedTitles.add(slug);
+                    int tvdb = s.optInt("tvdbId", -1);
+                    if (tvdb > 0) trackedTvdbIds.add(tvdb);
                 }
             }
 
@@ -5028,6 +5228,9 @@ public class MediaServiceManager implements ServiceLifecycleContract, ServiceReg
                     JSONArray results = new JSONArray(lookupJson);
                     if (results.length() > 0) {
                         JSONObject series = results.getJSONObject(0);
+                        int tvdbId = series.optInt("tvdbId", -1);
+                        if (tvdbId > 0 && trackedTvdbIds.contains(tvdbId)) continue;
+                        if (tvdbId > 0) trackedTvdbIds.add(tvdbId);
                         series.put("qualityProfileId", defaultQualityProfileId);
                         series.put("rootFolderPath", tvDir.getAbsolutePath());
                         series.put("path", folder.getAbsolutePath());
@@ -5065,12 +5268,15 @@ public class MediaServiceManager implements ServiceLifecycleContract, ServiceReg
 
             String existingArtistsJson = httpGet("http://127.0.0.1:" + port + "/api/v1/artist?apiKey=" + apiKey);
             Set<String> trackedArtists = new HashSet<>();
+            Set<String> trackedArtistMbid = new HashSet<>();
             if (existingArtistsJson != null && existingArtistsJson.startsWith("[")) {
                 JSONArray exArr = new JSONArray(existingArtistsJson);
                 for (int i = 0; i < exArr.length(); i++) {
                     JSONObject a = exArr.getJSONObject(i);
                     String t = a.optString("artistName", "").toLowerCase(Locale.ROOT);
                     if (!t.isEmpty()) trackedArtists.add(t);
+                    String mbid = a.optString("foreignArtistId", "");
+                    if (!mbid.isEmpty()) trackedArtistMbid.add(mbid);
                 }
             }
 
@@ -5092,6 +5298,9 @@ public class MediaServiceManager implements ServiceLifecycleContract, ServiceReg
                     JSONArray results = new JSONArray(lookupJson);
                     if (results.length() > 0) {
                         JSONObject artist = results.getJSONObject(0);
+                        String mbid = artist.optString("foreignArtistId", "");
+                        if (!mbid.isEmpty() && trackedArtistMbid.contains(mbid)) continue;
+                        if (!mbid.isEmpty()) trackedArtistMbid.add(mbid);
                         artist.put("qualityProfileId", defaultQualityProfileId);
                         artist.put("metadataProfileId", defaultMetadataProfileId);
                         artist.put("rootFolderPath", musicDir.getAbsolutePath());
@@ -5120,7 +5329,7 @@ public class MediaServiceManager implements ServiceLifecycleContract, ServiceReg
     }
 
     public void autoWireStack(AutoWireCallback callback) {
-        serviceExecutor.execute(() -> {
+        autoWireExecutor.execute(() -> {
             StringBuilder log = new StringBuilder();
             try {
                 MediaStorageManager sm = MediaStorageManager.getInstance(appContext);
@@ -5452,6 +5661,7 @@ public class MediaServiceManager implements ServiceLifecycleContract, ServiceReg
     }
 
     private String httpGet(String urlStr) throws Exception {
+        urlStr = CaddyGateway.normalizeUrl(urlStr);
         HttpURLConnection conn = null;
         try {
             URL url = new URL(urlStr);
@@ -5478,6 +5688,7 @@ public class MediaServiceManager implements ServiceLifecycleContract, ServiceReg
     }
 
     private boolean postJson(String urlStr, String jsonBody, int timeoutMs) {
+        urlStr = CaddyGateway.normalizeUrl(urlStr);
         HttpURLConnection conn = null;
         try {
             URL url = new URL(urlStr);
@@ -5509,6 +5720,7 @@ public class MediaServiceManager implements ServiceLifecycleContract, ServiceReg
     }
 
     private boolean putJson(String urlStr, String jsonBody) {
+        urlStr = CaddyGateway.normalizeUrl(urlStr);
         HttpURLConnection conn = null;
         try {
             URL url = new URL(urlStr);
@@ -5540,6 +5752,7 @@ public class MediaServiceManager implements ServiceLifecycleContract, ServiceReg
     }
 
     private boolean httpDelete(String urlStr) {
+        urlStr = CaddyGateway.normalizeUrl(urlStr);
         HttpURLConnection conn = null;
         try {
             URL url = new URL(urlStr);
@@ -5679,6 +5892,8 @@ public class MediaServiceManager implements ServiceLifecycleContract, ServiceReg
     }
 
     private String buildProwlarrAppJson(String name, String baseUrl, String apiKey, String configContract) {
+        baseUrl = CaddyGateway.normalizeUrl(baseUrl);
+        String prowlarrUrl = CaddyGateway.normalizeUrl("http://127.0.0.1:9696");
         String syncCategories;
         if ("RadarrSettings".equals(configContract)) {
             syncCategories = "[2000,2010,2020,2030,2040,2045,2050,2060,2070,2080,8000]";
@@ -5693,7 +5908,7 @@ public class MediaServiceManager implements ServiceLifecycleContract, ServiceReg
                "\"implementationName\":\"" + name + "\"," +
                "\"configContract\":\"" + configContract + "\"," +
                "\"fields\":[" +
-               "{\"name\":\"prowlarrUrl\",\"value\":\"http://127.0.0.1:9696\"}," +
+               "{\"name\":\"prowlarrUrl\",\"value\":\"" + prowlarrUrl + "\"}," +
                "{\"name\":\"baseUrl\",\"value\":\"" + baseUrl + "\"}," +
                "{\"name\":\"apiKey\",\"value\":\"" + apiKey + "\"}," +
                "{\"name\":\"syncCategories\",\"value\":" + syncCategories + "}]," +

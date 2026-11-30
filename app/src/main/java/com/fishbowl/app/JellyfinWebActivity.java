@@ -326,7 +326,7 @@ public final class JellyfinWebActivity extends AppCompatActivity implements Jell
                     Log.w(TAG, "WebView main frame error (attempt " + connectionRetryCount + "): " + (error != null ? error.getDescription() : "unknown") + ", retrying...");
                     handler.postDelayed(() -> {
                         if (!isDestroyed && view != null) {
-                            view.loadUrl(customUrl != null ? customUrl : "http://127.0.0.1:8096");
+                            view.loadUrl(customUrl != null ? customUrl : (CaddyGateway.enabled ? "http://127.0.0.1:8080/jellyfin" : "http://127.0.0.1:8096"));
                         }
                     }, 1500);
                 }
@@ -435,7 +435,13 @@ public final class JellyfinWebActivity extends AppCompatActivity implements Jell
 
         String serviceId = getIntent() != null ? getIntent().getStringExtra(EXTRA_SERVICE_ID) : null;
         if (serviceId == null && customUrl != null) {
-            if (customUrl.contains(":8096")) serviceId = "jellyfin";
+            if (customUrl.contains("/jellyfin")) serviceId = "jellyfin";
+            else if (customUrl.contains("/radarr")) serviceId = "radarr";
+            else if (customUrl.contains("/sonarr")) serviceId = "sonarr";
+            else if (customUrl.contains("/prowlarr")) serviceId = "prowlarr";
+            else if (customUrl.contains("/lidarr")) serviceId = "lidarr";
+            else if (customUrl.contains("/bazarr")) serviceId = "bazarr";
+            else if (customUrl.contains(":8096")) serviceId = "jellyfin";
             else if (customUrl.contains(":7878")) serviceId = "radarr";
             else if (customUrl.contains(":8989")) serviceId = "sonarr";
             else if (customUrl.contains(":9696")) serviceId = "prowlarr";
@@ -455,7 +461,7 @@ public final class JellyfinWebActivity extends AppCompatActivity implements Jell
                     loaded = true;
                     loadingView.setVisibility(View.GONE);
                     web.setVisibility(View.VISIBLE);
-                    web.loadUrl(url != null ? url : customUrl);
+                    web.loadUrl(url != null ? CaddyGateway.normalizeUrl(url) : customUrl);
                 }
 
                 @Override
@@ -528,7 +534,7 @@ public final class JellyfinWebActivity extends AppCompatActivity implements Jell
                     loaded = true;
                     loadingView.setVisibility(View.GONE);
                     web.setVisibility(View.VISIBLE);
-                    web.loadUrl("http://127.0.0.1:8096/web/");
+                    web.loadUrl(CaddyGateway.enabled ? "http://127.0.0.1:8080/jellyfin/web/" : "http://127.0.0.1:8096/web/");
                 }
             });
         } else {
@@ -598,7 +604,7 @@ public final class JellyfinWebActivity extends AppCompatActivity implements Jell
             try {
                 String target = (web != null && web.getUrl() != null && !web.getUrl().isEmpty())
                         ? web.getUrl()
-                        : (initialUrl != null ? initialUrl : "http://127.0.0.1:8096/web/");
+                        : (initialUrl != null ? initialUrl : (CaddyGateway.enabled ? "http://127.0.0.1:8080/jellyfin/web/" : "http://127.0.0.1:8096/web/"));
                 Intent i = new Intent(Intent.ACTION_VIEW, android.net.Uri.parse(target));
                 startActivity(i);
             } catch (Exception ignored) {}
@@ -713,7 +719,7 @@ public final class JellyfinWebActivity extends AppCompatActivity implements Jell
             if (host == null) return false;
             boolean isLocal = "127.0.0.1".equals(host) || "localhost".equals(host) || isLocalOrLanHost(host);
             boolean isAllowedPort = (port == 8096 || port == 7878 || port == 8989 || port == 9696
-                    || port == 9091 || port == 5055 || port == 6767 || port == 8686 || port == 9117);
+                    || port == 9091 || port == 5055 || port == 6767 || port == 8686 || port == 9117 || port == 8080);
             return isLocal && isAllowedPort;
         } catch (Throwable t) {
             return false;

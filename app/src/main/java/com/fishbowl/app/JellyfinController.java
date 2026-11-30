@@ -1285,7 +1285,7 @@ public class JellyfinController {
     private boolean isReady() {
         HttpURLConnection conn = null;
         try {
-            conn = (HttpURLConnection) new URL("http://127.0.0.1:8096/system/info/public").openConnection();
+            conn = (HttpURLConnection) new URL(CaddyGateway.normalizeUrl("http://127.0.0.1:8096/system/info/public")).openConnection();
             conn.setConnectTimeout(2000);
             conn.setReadTimeout(2000);
             conn.setRequestMethod("GET");
@@ -1316,7 +1316,7 @@ public class JellyfinController {
     private boolean isHealthy() {
         HttpURLConnection conn = null;
         try {
-            conn = (HttpURLConnection) new URL("http://127.0.0.1:8096/health").openConnection();
+            conn = (HttpURLConnection) new URL(CaddyGateway.normalizeUrl("http://127.0.0.1:8096/health")).openConnection();
             conn.setConnectTimeout(2000);
             conn.setReadTimeout(2000);
             conn.setRequestMethod("GET");

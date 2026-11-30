@@ -290,7 +290,7 @@ public class FishbowlWidgetProvider extends AppWidgetProvider {
 
         // Tap WEB UI -> open internal web activity
         Intent openWebIntent = new Intent(context, JellyfinWebActivity.class);
-        openWebIntent.putExtra(JellyfinWebActivity.EXTRA_URL, "http://127.0.0.1:8096");
+        openWebIntent.putExtra(JellyfinWebActivity.EXTRA_URL, com.fishbowl.app.CaddyGateway.enabled ? "http://127.0.0.1:8080/jellyfin" : "http://127.0.0.1:8096");
         openWebIntent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         PendingIntent piWeb = PendingIntent.getActivity(context, 101, openWebIntent, flags);
         views.setOnClickPendingIntent(R.id.widget_btn_web, piWeb);
@@ -367,7 +367,7 @@ public class FishbowlWidgetProvider extends AppWidgetProvider {
 
         private static String getLanAddress() {
         String ip = NetworkUtils.getRawLanIp();
-        return (ip != null ? ip : "127.0.0.1") + ":8096";
+        return (ip != null ? ip : "127.0.0.1") + (com.fishbowl.app.CaddyGateway.enabled ? ":8080/jellyfin" : ":8096");
     }
 
     public static String formatSpeed(long bytesPerSec) {
