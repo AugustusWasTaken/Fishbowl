@@ -8,6 +8,7 @@ const fs = require('fs');
 const path = require('path');
 const url = require('url');
 const net = require('net');
+const crypto = require('crypto');
 
 process.env.OPENSSL_CONF = '/dev/null';
 if (!process.env.SSL_CERT_FILE) {
@@ -616,6 +617,7 @@ const CURATED_MEDIA = [
         "title": "Severance",
         "year": 2025,
         "tvdbId": 403254,
+        "tmdbId": 95396,
         "overview": "Mark leads a team of office workers whose memories have been surgically divided between their work and personal lives. In Season 2, the innies face the harrowing consequences of breaching the perimeter.",
         "rating": 8.8,
         "runtime": "Series",
@@ -643,6 +645,7 @@ const CURATED_MEDIA = [
         "title": "The Last of Us",
         "year": 2025,
         "tvdbId": 392256,
+        "tmdbId": 100088,
         "overview": "Years after their perilous journey across pandemic America, Joel and Ellie face retribution and the brutal complexities of humanity in an unrelenting post-apocalyptic world.",
         "rating": 8.9,
         "runtime": "Series",
@@ -670,6 +673,7 @@ const CURATED_MEDIA = [
         "title": "Stranger Things",
         "year": 2025,
         "tvdbId": 305288,
+        "tmdbId": 66732,
         "overview": "In the epic final season, Hawkins is fractured by the Upside Down. Eleven and her friends must rally for the decisive battle against Vecna to save their world.",
         "rating": 8.7,
         "runtime": "Series",
@@ -709,6 +713,7 @@ const CURATED_MEDIA = [
         "title": "Squid Game",
         "year": 2025,
         "tvdbId": 383275,
+        "tmdbId": 93405,
         "overview": "Three years after winning Squid Game, Player 456 gave up going to the states and is back with a new resolution in his mind: bringing down the sinister games from within.",
         "rating": 8.5,
         "runtime": "Series",
@@ -740,6 +745,7 @@ const CURATED_MEDIA = [
         "title": "Shōgun",
         "year": 2024,
         "tvdbId": 365285,
+        "tmdbId": 126308,
         "overview": "In 1600 Japan, Lord Yoshii Toranaga fights for his life as his enemies on the Council of Regents unite against him, while an English pilot shipwrecks with valuable secrets.",
         "rating": 8.7,
         "runtime": "Series",
@@ -763,6 +769,7 @@ const CURATED_MEDIA = [
         "title": "Fallout",
         "year": 2024,
         "tvdbId": 385566,
+        "tmdbId": 106379,
         "overview": "In a future, post-apocalyptic Los Angeles brought about by nuclear decimation, citizens must live in underground bunkers to protect themselves from radiation, mutants and bandits.",
         "rating": 8.6,
         "runtime": "Series",
@@ -786,6 +793,7 @@ const CURATED_MEDIA = [
         "title": "The Penguin",
         "year": 2024,
         "tvdbId": 410427,
+        "tmdbId": 121557,
         "overview": "Following the events of The Batman, Oz Cobb makes a play to seize the reins of the criminal underworld in Gotham City following the demise of Carmine Falcone.",
         "rating": 8.8,
         "runtime": "Series",
@@ -808,6 +816,7 @@ const CURATED_MEDIA = [
         "title": "The Bear",
         "year": 2024,
         "tvdbId": 412597,
+        "tmdbId": 136315,
         "overview": "A young chef from the fine dining world comes home to Chicago to run his family Italian beef sandwich shop after a heartbreaking death.",
         "rating": 8.8,
         "runtime": "Series",
@@ -838,6 +847,7 @@ const CURATED_MEDIA = [
         "title": "House of the Dragon",
         "year": 2024,
         "tvdbId": 371572,
+        "tmdbId": 94997,
         "overview": "The Targaryen civil war, known as the Dance of the Dragons, reaches its bloody zenith as Rhaenyra and Aegon II vie for the Iron Throne.",
         "rating": 8.6,
         "runtime": "Series",
@@ -866,6 +876,7 @@ const CURATED_MEDIA = [
         "title": "Silo",
         "year": 2024,
         "tvdbId": 407008,
+        "tmdbId": 125988,
         "overview": "Men and women live in a giant underground silo with several regulations which they believe are in place to protect them from the toxic and ruined world on the surface.",
         "rating": 8.4,
         "runtime": "Series",
@@ -892,6 +903,7 @@ const CURATED_MEDIA = [
         "title": "Arcane",
         "year": 2024,
         "tvdbId": 370163,
+        "tmdbId": 94605,
         "overview": "Amid the stark discord of twin cities Piltover and Zaun, two sisters fight on rival sides of a war between magic technologies and incompatible convictions.",
         "rating": 9.1,
         "runtime": "Series",
@@ -1034,12 +1046,17 @@ function recordRequest(item, type, profileId, status = 'approved', extra = {}) {
             rootFolderPath: extra.rootFolderPath || undefined,
             titleSlug: extra.titleSlug || undefined,
             seasons: extra.seasons || undefined,
-            lastError: extra.lastError || undefined
+            lastError: extra.lastError || undefined,
+            requestedByUserId: extra.requestedByUserId || 1,
+            radarrId: extra.radarrId || undefined,
+            sonarrId: extra.sonarrId || undefined,
+            updatedAt: extra.updatedAt || undefined
         };
 
         requestHistory.unshift(entry);
         if (requestHistory.length > 200) requestHistory = requestHistory.slice(0, 200);
-        fs.writeFileSync(REQUESTS_FILE, JSON.stringify(requestHistory, null, 2), 'utf8');
+        if (typeof saveRequests === 'function') saveRequests();
+        else fs.writeFileSync(REQUESTS_FILE, JSON.stringify(requestHistory, null, 2), 'utf8');
         return entry;
     } catch (e) {
         return null;
@@ -1251,6 +1268,1806 @@ setInterval(() => {
     dispatchPendingRequests().catch(() => {});
 }, 12000);
 
+// ─────────────────────────────────────────────────────────────────────────────
+// SEERR / JELLYSEERR COMPATIBILITY LAYER (MOONBASE / MOONFIN)
+// ─────────────────────────────────────────────────────────────────────────────
+
+const SEERR_COMPAT_VERSION = '3.5.2';
+const SETTINGS_FILE = path.join(CONFIG_DIR, 'settings.json');
+const USERS_FILE = path.join(CONFIG_DIR, 'users.json');
+const SESSIONS_FILE = path.join(CONFIG_DIR, 'sessions.json');
+const MEDIA_CACHE_FILE = path.join(CONFIG_DIR, 'media-cache.json');
+
+function loadJsonFile(file, fallback) {
+    try {
+        if (fs.existsSync(file)) return JSON.parse(fs.readFileSync(file, 'utf8'));
+    } catch (e) {}
+    return fallback;
+}
+
+function atomicWriteJson(file, value) {
+    try {
+        const tmp = file + '.tmp';
+        fs.writeFileSync(tmp, JSON.stringify(value, null, 2), 'utf8');
+        fs.renameSync(tmp, file);
+        return true;
+    } catch (e) {
+        return false;
+    }
+}
+
+let appSettings = loadJsonFile(SETTINGS_FILE, {});
+if (!appSettings || typeof appSettings !== 'object' || Array.isArray(appSettings)) appSettings = {};
+if (!appSettings.main || typeof appSettings.main !== 'object') appSettings.main = {};
+if (!appSettings.main.apiKey) appSettings.main.apiKey = crypto.randomBytes(24).toString('hex');
+if (!appSettings.main.sessionSecret) appSettings.main.sessionSecret = crypto.randomBytes(32).toString('hex');
+if (!appSettings.main.applicationTitle) appSettings.main.applicationTitle = 'Fishbowl Seerr';
+atomicWriteJson(SETTINGS_FILE, appSettings);
+
+let userStore = loadJsonFile(USERS_FILE, { nextId: 1, users: {} });
+if (!userStore || typeof userStore !== 'object') userStore = { nextId: 1, users: {} };
+if (!userStore.users || typeof userStore.users !== 'object') userStore.users = {};
+if (!Number.isFinite(Number(userStore.nextId)) || Number(userStore.nextId) < 1) userStore.nextId = 1;
+
+let sessionStore = loadJsonFile(SESSIONS_FILE, {});
+if (!sessionStore || typeof sessionStore !== 'object' || Array.isArray(sessionStore)) sessionStore = {};
+
+let mediaCache = loadJsonFile(MEDIA_CACHE_FILE, {});
+if (!mediaCache || typeof mediaCache !== 'object' || Array.isArray(mediaCache)) mediaCache = {};
+
+function saveUsers() { atomicWriteJson(USERS_FILE, userStore); }
+function saveSessions() { atomicWriteJson(SESSIONS_FILE, sessionStore); }
+function saveMediaCache() { atomicWriteJson(MEDIA_CACHE_FILE, mediaCache); }
+function saveAppSettings() { atomicWriteJson(SETTINGS_FILE, appSettings); }
+function saveRequests() { atomicWriteJson(REQUESTS_FILE, requestHistory); }
+
+function publicBaseUrl() {
+    const configured = String(appSettings.main.applicationUrl || '').trim();
+    if (configured && !configured.includes('127.0.0.1') && !configured.includes('localhost')) {
+        return configured.replace(/\/+$/, '');
+    }
+    const lanIp = process.env.FISHBOWL_LAN_IP || (configured.match(/https?:\/\/([^:/]+)/) || [])[1];
+    if (lanIp && lanIp !== '127.0.0.1' && lanIp !== 'localhost') {
+        return 'http://' + lanIp + ':' + PORT;
+    }
+    return 'http://127.0.0.1:' + PORT;
+}
+
+function readJellyfinBasePath() {
+    const candidates = [
+        path.join(HOME_DIR, '.config/jellyfin/network.xml'),
+        path.join(HOME_DIR, '.local/share/jellyfin/config/network.xml'),
+        '/data/data/com.fishbowl.app/files/home/.config/jellyfin/network.xml'
+    ];
+    for (const file of candidates) {
+        try {
+            if (!fs.existsSync(file)) continue;
+            const xml = fs.readFileSync(file, 'utf8');
+            const match = xml.match(/<BaseUrl>\s*([^<]*?)\s*<\/BaseUrl>/i);
+            if (!match) return '';
+            const value = match[1].trim();
+            if (!value || value === '/') return '';
+            return '/' + value.replace(/^\/+|\/+$/g, '');
+        } catch (e) {}
+    }
+    return '';
+}
+
+let jellyfinBasePath = readJellyfinBasePath();
+let jellyfinResolvedBaseUrl = '';
+
+async function resolveJellyfinBaseUrl() {
+    if (jellyfinResolvedBaseUrl) return jellyfinResolvedBaseUrl;
+    const configured = (process.env.FISHBOWL_JELLYFIN_URL || 'http://127.0.0.1:8096').replace(/\/+$/, '');
+    const candidates = [];
+    if (configured) candidates.push(configured);
+    if (jellyfinBasePath) candidates.push('http://127.0.0.1:8096' + jellyfinBasePath);
+    candidates.push('http://127.0.0.1:8096');
+    candidates.push('http://127.0.0.1:8096/jellyfin');
+    const seen = new Set();
+    for (const base of candidates) {
+        if (!base || seen.has(base)) continue;
+        seen.add(base);
+        try {
+            const info = await fetchJson(base + '/System/Info/Public', {
+                headers: { 'Accept': 'application/json' },
+                timeout: 4000
+            });
+            if (info && typeof info === 'object' && info.Version) {
+                jellyfinResolvedBaseUrl = base.replace(/\/+$/, '');
+                try {
+                    const parsedBase = url.parse(jellyfinResolvedBaseUrl).pathname || '';
+                    jellyfinBasePath = parsedBase === '/' ? '' : parsedBase.replace(/\/+$/, '');
+                } catch (e) {}
+                console.log('[Auth] Jellyfin API base: ' + jellyfinResolvedBaseUrl);
+                return jellyfinResolvedBaseUrl;
+            }
+        } catch (e) {}
+    }
+    jellyfinResolvedBaseUrl = configured;
+    console.log('[Auth] Jellyfin API base fallback: ' + jellyfinResolvedBaseUrl);
+    return jellyfinResolvedBaseUrl;
+}
+
+function jellyfinPublicBaseUrl() {
+    return publicBaseUrl().replace(/:\d+$/, ':8096') + jellyfinBasePath;
+}
+
+function sendJson(res, status, payload, headers = {}) {
+    const body = JSON.stringify(payload === undefined ? null : payload);
+    res.writeHead(status, Object.assign({
+        'Content-Type': 'application/json; charset=utf-8',
+        'Content-Length': Buffer.byteLength(body),
+        'Cache-Control': 'no-store'
+    }, headers));
+    res.end(body);
+}
+
+function sendEmpty(res, status = 204) {
+    res.writeHead(status, { 'Cache-Control': 'no-store' });
+    res.end();
+}
+
+function readRequestBody(req) {
+    return new Promise((resolve) => {
+        let body = '';
+        req.on('data', chunk => {
+            body += chunk;
+            if (body.length > 2 * 1024 * 1024) {
+                body = body.slice(0, 2 * 1024 * 1024);
+            }
+        });
+        req.on('end', () => {
+            if (!body) return resolve({});
+            try { resolve(JSON.parse(body)); } catch (e) { resolve({}); }
+        });
+        req.on('error', () => resolve({}));
+    });
+}
+
+function parseCookies(req) {
+    const raw = req.headers.cookie || '';
+    const out = {};
+    raw.split(';').forEach(part => {
+        const idx = part.indexOf('=');
+        if (idx < 0) return;
+        const key = part.slice(0, idx).trim();
+        const value = part.slice(idx + 1).trim();
+        if (key) out[key] = value;
+    });
+    return out;
+}
+
+function sessionTokenFromRequest(req) {
+    const cookies = parseCookies(req);
+    let raw = cookies['connect.sid'] || '';
+    try { raw = decodeURIComponent(raw); } catch (e) {}
+    if (raw.startsWith('s:')) raw = raw.slice(2);
+    return raw;
+}
+
+function userFromStore(id) {
+    return userStore.users[String(id)] || Object.values(userStore.users).find(u => Number(u.id) === Number(id)) || null;
+}
+
+function defaultUser() {
+    const users = Object.values(userStore.users);
+    return users.find(u => (u.permissions || 0) & 2) || users[0] || {
+        id: 1,
+        username: 'fishbowl',
+        displayName: 'Fishbowl',
+        email: null,
+        avatar: null,
+        permissions: 2
+    };
+}
+
+function currentUser(req) {
+    const apiKey = req.headers['x-api-key'];
+    if (apiKey && apiKey === appSettings.main.apiKey) return defaultUser();
+    const token = sessionTokenFromRequest(req);
+    if (!token) return null;
+    const session = sessionStore[token];
+    if (!session) return null;
+    if (session.expiresAt && Date.now() > session.expiresAt) {
+        delete sessionStore[token];
+        saveSessions();
+        return null;
+    }
+    return userFromStore(session.userId);
+}
+
+function seerrUserJson(user) {
+    if (!user) return null;
+    return {
+        id: user.id,
+        username: user.username || null,
+        displayName: user.displayName || user.username || null,
+        email: user.email || null,
+        avatar: user.avatar || null,
+        permissions: user.permissions || 0,
+        settings: {
+            streamingRegion: 'US',
+            discoverRegion: 'US'
+        }
+    };
+}
+
+function setSessionCookie(userId) {
+    const token = crypto.randomBytes(32).toString('hex');
+    const expiresAt = Date.now() + (30 * 24 * 60 * 60 * 1000);
+    sessionStore[token] = { userId: userId, createdAt: Date.now(), expiresAt: expiresAt };
+    saveSessions();
+    return 'connect.sid=s%3A' + encodeURIComponent(token) + '; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000';
+}
+
+function clearSessionCookie(req) {
+    const token = sessionTokenFromRequest(req);
+    if (token && sessionStore[token]) {
+        delete sessionStore[token];
+        saveSessions();
+    }
+    return 'connect.sid=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0';
+}
+
+function upsertJellyfinUser(jellyfinUser, loginName) {
+    const jfId = String(jellyfinUser.Id || jellyfinUser.id || loginName || '1');
+    let record = userStore.users[jfId];
+    if (!record) {
+        record = {
+            id: Number(userStore.nextId) || 1,
+            jellyfinUserId: jfId,
+            username: loginName || jellyfinUser.Name || 'user',
+            displayName: jellyfinUser.Name || loginName || 'User',
+            email: null,
+            avatar: jellyfinUser.Id ? jellyfinPublicBaseUrl() + '/Users/' + jellyfinUser.Id + '/Images/Primary' : null,
+            permissions: 0
+        };
+        userStore.nextId = record.id + 1;
+    } else {
+        record.username = loginName || record.username;
+        record.displayName = jellyfinUser.Name || record.displayName;
+        record.avatar = jellyfinUser.Id ? jellyfinPublicBaseUrl() + '/Users/' + jellyfinUser.Id + '/Images/Primary' : record.avatar;
+    }
+    const isAdmin = !!(jellyfinUser.Policy && jellyfinUser.Policy.IsAdministrator);
+    record.permissions = isAdmin
+        ? (2 | 4 | 8 | 16 | 32 | 128 | 16384 | 262144 | 524288 | 1048576 | 2097152 | 4194304 | 67108864)
+        : (32 | 128 | 16384 | 262144 | 524288 | 67108864);
+    userStore.users[jfId] = record;
+    saveUsers();
+    return record;
+}
+
+function jellyfinAuthHeader(deviceId) {
+    return 'MediaBrowser Client="Fishbowl Seerr", Device="Fishbowl", DeviceId="' +
+        (deviceId || 'fishbowl-seerr') + '", Version="' + SEERR_COMPAT_VERSION + '"';
+}
+
+async function authenticateJellyfin(username, password) {
+    if (!username) {
+        console.log('[Auth] Jellyfin login rejected: missing username');
+        return null;
+    }
+    if (password === undefined || password === null) {
+        console.log('[Auth] Jellyfin login rejected for "' + username + '": missing password field');
+        return null;
+    }
+    try {
+        const response = await fetchJson((await resolveJellyfinBaseUrl()) + '/Users/AuthenticateByName', {
+            method: 'POST',
+            headers: {
+                'Authorization': jellyfinAuthHeader(),
+                'X-Emby-Authorization': jellyfinAuthHeader(),
+                'Content-Type': 'application/json'
+            },
+            body: { Username: username, Pw: password },
+            timeout: 8000
+        });
+        if (response && response.User) {
+            console.log('[Auth] Jellyfin login succeeded for "' + username + '"');
+            return response.User;
+        }
+        console.log('[Auth] Jellyfin login returned no User for "' + username + '"');
+        return null;
+    } catch (e) {
+        console.log('[Auth] Jellyfin login failed for "' + username + '": ' + e.message);
+        return null;
+    }
+}
+
+async function initiateJellyfinQuickConnect() {
+    return fetchJson((await resolveJellyfinBaseUrl()) + '/QuickConnect/Initiate', {
+        method: 'POST',
+        headers: { 'Authorization': jellyfinAuthHeader('fishbowl-seerr-qc'), 'X-Emby-Authorization': jellyfinAuthHeader('fishbowl-seerr-qc') },
+        timeout: 8000
+    });
+}
+
+async function authenticateJellyfinQuickConnect(secret) {
+    let lastError = null;
+    for (let attempt = 0; attempt < 6; attempt++) {
+        try {
+            const response = await fetchJson((await resolveJellyfinBaseUrl()) + '/Users/AuthenticateWithQuickConnect', {
+                method: 'POST',
+                headers: {
+                    'Authorization': jellyfinAuthHeader('fishbowl-seerr-qc'),
+                    'X-Emby-Authorization': jellyfinAuthHeader('fishbowl-seerr-qc'),
+                    'Content-Type': 'application/json'
+                },
+                body: { Secret: secret },
+                timeout: 8000
+            });
+            if (response && response.User) return response.User;
+        } catch (e) {
+            lastError = e;
+            if (!e.message.includes('HTTP 401')) break;
+        }
+        await new Promise(resolve => setTimeout(resolve, 300));
+    }
+    if (lastError) console.log('[Auth] Jellyfin Quick Connect authenticate failed: ' + lastError.message);
+    return null;
+}
+
+const GENRE_IDS = {
+    'Action': 28, 'Adventure': 12, 'Animation': 16, 'Comedy': 35, 'Crime': 80,
+    'Documentary': 99, 'Drama': 18, 'Family': 10751, 'Fantasy': 14, 'History': 36,
+    'Horror': 27, 'Music': 10402, 'Mystery': 9648, 'Romance': 10749,
+    'Science Fiction': 878, 'Sci-Fi': 878, 'TV Movie': 10770, 'Thriller': 53,
+    'War': 10752, 'Western': 37
+};
+
+function imagePath(value) {
+    if (!value || typeof value !== 'string') return null;
+    if (value.startsWith('/')) return value;
+    const match = value.match(/\/t\/p\/[^/]+(\/.+)$/);
+    if (match) return match[1].split('?')[0];
+    try {
+        const parsed = url.parse(value);
+        return parsed.pathname || null;
+    } catch (e) {
+        return null;
+    }
+}
+
+function imageUrl(value) {
+    if (!value) return '';
+    if (value.startsWith('http://') || value.startsWith('https://')) return value;
+    return 'https://image.tmdb.org/t/p/w500' + value;
+}
+
+function genreIdsFor(genres) {
+    if (!Array.isArray(genres)) return [];
+    return genres.map(g => typeof g === 'number' ? g : GENRE_IDS[g]).filter(Boolean);
+}
+
+function findRequestEntry(tmdbId, tvdbId, title) {
+    const tmdb = parseInt(tmdbId, 10) || 0;
+    const tvdb = parseInt(tvdbId, 10) || 0;
+    const norm = (title || '').trim().toLowerCase();
+    return requestHistory.find(r =>
+        (tmdb && Number(r.tmdbId) === tmdb) ||
+        (tvdb && Number(r.tvdbId) === tvdb) ||
+        (norm && (r.title || '').trim().toLowerCase() === norm)
+    ) || null;
+}
+
+function requestStatusNumber(entry) {
+    const status = (entry && entry.status || '').toLowerCase();
+    if (status === 'pending') return 1;
+    if (status === 'approved' || status === 'dispatched') return 2;
+    if (status === 'declined' || status === 'cancelled') return 3;
+    if (status === 'failed') return 4;
+    if (status === 'in_library' || status === 'completed') return 5;
+    return 1;
+}
+
+function mediaStatusNumber(entry) {
+    const status = (entry && entry.status || '').toLowerCase();
+    if (status === 'pending') return 2;
+    if (status === 'approved' || status === 'dispatched') return 3;
+    if (status === 'in_library' || status === 'completed') return 5;
+    if (status === 'deleted') return 7;
+    return 1;
+}
+
+function requestUserFor(entry) {
+    if (entry && entry.requestedByUserId) {
+        const user = userFromStore(entry.requestedByUserId);
+        if (user) return user;
+    }
+    return defaultUser();
+}
+
+function toSeerrSeason(entry, index) {
+    const seasonNumber = Number(entry && entry.seasonNumber) || (index + 1);
+    return {
+        id: Number(entry && entry.id) || seasonNumber,
+        seasonNumber: seasonNumber,
+        status: requestStatusNumber(entry),
+        createdAt: entry && entry.createdAt || null,
+        updatedAt: entry && entry.updatedAt || null
+    };
+}
+
+function toSeerrRequest(entry) {
+    if (!entry) return null;
+    const type = entry.type === 'tv' ? 'tv' : 'movie';
+    const tmdbId = parseInt(entry.tmdbId, 10) || null;
+    const tvdbId = parseInt(entry.tvdbId, 10) || null;
+    const user = requestUserFor(entry);
+    const mediaId = Number(entry.mediaId) || tmdbId || tvdbId || Number(entry.id) || 1;
+    const seasons = Array.isArray(entry.seasons)
+        ? entry.seasons.map((s, i) => ({
+            id: Number(s.id) || i + 1,
+            seasonNumber: Number(s.seasonNumber) || i + 1,
+            status: requestStatusNumber(entry),
+            createdAt: entry.requestedAt || null,
+            updatedAt: entry.updatedAt || null
+        }))
+        : (type === 'tv' ? [{ id: 1, seasonNumber: 1, status: requestStatusNumber(entry), createdAt: entry.requestedAt || null, updatedAt: entry.updatedAt || null }] : null);
+    return {
+        id: Number(entry.id) || Date.now(),
+        status: requestStatusNumber(entry),
+        createdAt: entry.requestedAt || entry.createdAt || new Date().toISOString(),
+        updatedAt: entry.updatedAt || entry.requestedAt || new Date().toISOString(),
+        type: type,
+        media: {
+            id: mediaId,
+            mediaType: type,
+            tmdbId: tmdbId,
+            tvdbId: tvdbId,
+            status: mediaStatusNumber(entry),
+            status4k: 1,
+            title: entry.title || null,
+            name: type === 'tv' ? entry.title : null,
+            posterPath: imagePath(entry.remotePoster),
+            backdropPath: imagePath(entry.backdrop),
+            mediaAddedAt: entry.status === 'in_library' ? (entry.updatedAt || entry.requestedAt) : null,
+            externalServiceId: entry.radarrId || entry.sonarrId || null,
+            externalServiceSlug: entry.titleSlug || null
+        },
+        requestedBy: seerrUserJson(user),
+        modifiedBy: null,
+        seasonCount: seasons ? seasons.length : null,
+        externalId: entry.titleSlug || null,
+        is4k: false,
+        seasons: seasons,
+        canRemove: ['failed', 'declined'].includes((entry.status || '').toLowerCase()),
+        // Compatibility fields used by the embedded Fishbowl UI.
+        title: entry.title || 'Untitled',
+        year: entry.year || '',
+        tmdbId: tmdbId,
+        tvdbId: tvdbId,
+        remotePoster: entry.remotePoster || '',
+        backdrop: entry.backdrop || '',
+        requestedAt: entry.requestedAt || null,
+        qualityProfileId: entry.qualityProfileId || null,
+        rootFolderPath: entry.rootFolderPath || null,
+        lastError: entry.lastError || null,
+        legacyStatus: entry.status || 'pending'
+    };
+}
+
+function mediaInfoFor(tmdbId, tvdbId, title, type, poster) {
+    const entry = findRequestEntry(tmdbId, tvdbId, title);
+    const status = entry ? mediaStatusNumber(entry) : 1;
+    return {
+        id: Number(tmdbId) || Number(tvdbId) || 1,
+        tmdbId: parseInt(tmdbId, 10) || null,
+        tvdbId: parseInt(tvdbId, 10) || null,
+        status: status,
+        status4k: 1,
+        requests: entry ? [toSeerrRequest(entry)] : [],
+        seasons: type === 'tv' && entry && Array.isArray(entry.seasons)
+            ? entry.seasons.map((s, i) => ({ seasonNumber: Number(s.seasonNumber) || i + 1, status: status, status4k: 1 }))
+            : null,
+        jellyfinMediaId: status === 5 ? String(Number(tmdbId) || Number(tvdbId) || '') : null
+    };
+}
+
+function normalizeTitleYear(item) {
+    const title = item.title || item.name || item.original_title || item.original_name || 'Untitled';
+    let year = parseInt(item.year, 10) || 0;
+    if (!year) {
+        const date = item.release_date || item.first_air_date || '';
+        if (date) year = parseInt(date.substring(0, 4), 10) || 0;
+    }
+    return { title, year };
+}
+
+function toDiscoverItem(item, forcedType) {
+    if (!item) return null;
+    const mediaType = (forcedType || item.mediaType || item.media_type || item.type || 'movie') === 'tv' ? 'tv' : 'movie';
+    const { title, year } = normalizeTitleYear(item);
+    const tmdbId = parseInt(item.tmdbId || item.id || item.tmdb_id, 10) || null;
+    const tvdbId = parseInt(item.tvdbId || item.tvdb_id, 10) || null;
+    const poster = item.posterPath || item.poster_path || imagePath(item.remotePoster || item.poster);
+    const backdrop = item.backdropPath || item.backdrop_path || imagePath(item.backdrop || item.fanart);
+    const genres = item.genres || [];
+    const date = item.releaseDate || item.release_date || item.firstAirDate || item.first_air_date || (year ? year + '-01-01' : null);
+    return {
+        id: tmdbId || tvdbId || Number(item.id) || 1,
+        mediaType: mediaType,
+        title: mediaType === 'movie' ? title : (item.title || null),
+        name: mediaType === 'tv' ? title : (item.name || null),
+        originalTitle: mediaType === 'movie' ? (item.originalTitle || item.original_title || title) : null,
+        originalName: mediaType === 'tv' ? (item.originalName || item.original_name || title) : null,
+        posterPath: poster,
+        backdropPath: backdrop,
+        overview: item.overview || '',
+        releaseDate: mediaType === 'movie' ? date : null,
+        firstAirDate: mediaType === 'tv' ? date : null,
+        originalLanguage: item.originalLanguage || item.original_language || 'en',
+        genreIds: Array.isArray(item.genreIds) ? item.genreIds : genreIdsFor(genres),
+        voteAverage: parseFloat(item.voteAverage || item.vote_average || item.rating) || 0,
+        voteCount: parseInt(item.voteCount || item.vote_count, 10) || 0,
+        popularity: parseFloat(item.popularity) || 0,
+        adult: !!item.adult,
+        contentRating: item.certification || item.contentRating || null,
+        mediaInfo: mediaInfoFor(tmdbId, tvdbId, title, mediaType, poster),
+        // Compatibility fields used by the embedded Fishbowl UI.
+        type: mediaType,
+        tmdbId: tmdbId,
+        tvdbId: tvdbId,
+        year: year,
+        rating: parseFloat(item.voteAverage || item.vote_average || item.rating) || 0,
+        runtime: item.runtime || (mediaType === 'movie' ? 'Feature' : 'Series'),
+        certification: item.certification || 'PG-13',
+        genres: Array.isArray(genres) ? genres : [],
+        remotePoster: item.remotePoster || imageUrl(poster),
+        backdrop: item.backdrop || imageUrl(backdrop),
+        seasons: item.seasons || null
+    };
+}
+
+function seerrPage(items, page, pageSize) {
+    const all = Array.isArray(items) ? items.filter(Boolean) : [];
+    const size = Math.max(1, Math.min(100, parseInt(pageSize, 10) || 20));
+    const current = Math.max(1, parseInt(page, 10) || 1);
+    const start = (current - 1) * size;
+    const results = all.slice(start, start + size);
+    return {
+        page: current,
+        totalPages: Math.max(1, Math.ceil(all.length / size)),
+        totalResults: all.length,
+        results: results
+    };
+}
+
+function curatedFor(type) {
+    return CURATED_MEDIA
+        .filter(item => !type || item.type === type)
+        .map(item => toDiscoverItem(item, type));
+}
+
+function detailGenres(item) {
+    const names = Array.isArray(item.genres) ? item.genres : [];
+    return names.map((name, index) => typeof name === 'number'
+        ? { id: name, name: String(name), backdrops: [] }
+        : { id: GENRE_IDS[name] || (index + 1), name: name, backdrops: [] });
+}
+
+function parseRuntimeMinutes(value) {
+    if (typeof value === 'number') return value;
+    if (!value) return null;
+    const hours = /(\d+)\s*h/i.exec(value);
+    const minutes = /(\d+)\s*m/i.exec(value);
+    if (hours || minutes) return (parseInt(hours ? hours[1] : 0, 10) || 0) * 60 + (parseInt(minutes ? minutes[1] : 0, 10) || 0);
+    const number = parseInt(value, 10);
+    return Number.isFinite(number) ? number : null;
+}
+
+function toMovieDetails(item) {
+    const movie = toDiscoverItem(Object.assign({}, item, { mediaType: 'movie' }), 'movie');
+    const { title, year } = normalizeTitleYear(item);
+    const releaseDate = item.releaseDate || item.release_date || (year ? year + '-01-01' : null);
+    return {
+        id: movie.id,
+        mediaType: 'movie',
+        title: title,
+        tagline: item.tagline || null,
+        posterPath: movie.posterPath,
+        backdropPath: movie.backdropPath,
+        overview: movie.overview,
+        releaseDate: releaseDate,
+        status: 'Released',
+        runtime: parseRuntimeMinutes(item.runtime),
+        contentRating: movie.contentRating,
+        releases: { results: movie.contentRating ? [{ iso_3166_1: 'US', release_dates: [{ certification: movie.contentRating }] }] : [] },
+        budget: 0,
+        revenue: 0,
+        voteAverage: movie.voteAverage,
+        voteCount: movie.voteCount,
+        popularity: movie.popularity,
+        genres: detailGenres(item),
+        credits: { cast: [], crew: [] },
+        externalIds: { tmdbId: movie.tmdbId, tvdbId: movie.tvdbId, imdbId: item.imdbId || null },
+        mediaInfo: movie.mediaInfo,
+        keywords: [],
+        relatedVideos: [],
+        collection: null,
+        watchProviders: [],
+        onUserWatchlist: false,
+        // Compatibility fields used by the embedded Fishbowl UI.
+        type: 'movie',
+        tmdbId: movie.tmdbId,
+        year: movie.year,
+        rating: movie.rating,
+        runtimeLabel: movie.runtime,
+        certification: movie.certification,
+        genresLabel: movie.genres,
+        remotePoster: movie.remotePoster,
+        backdrop: movie.backdrop,
+        seasons: null
+    };
+}
+
+function toTvDetails(item) {
+    const show = toDiscoverItem(Object.assign({}, item, { mediaType: 'tv' }), 'tv');
+    const { title, year } = normalizeTitleYear(item);
+    const seasons = Array.isArray(item.seasons) ? item.seasons : [];
+    const mappedSeasons = seasons.map((s, index) => ({
+        id: Number(s.id) || index + 1,
+        seasonNumber: Number(s.seasonNumber) || index + 1,
+        episodeCount: Number(s.episodeCount) || 0,
+        name: s.name || ('Season ' + (Number(s.seasonNumber) || index + 1)),
+        airDate: s.airDate || null,
+        posterPath: s.posterPath || null
+    }));
+    return {
+        id: show.id,
+        mediaType: 'tv',
+        name: title,
+        title: title,
+        posterPath: show.posterPath,
+        backdropPath: show.backdropPath,
+        overview: show.overview,
+        tagline: item.tagline || null,
+        firstAirDate: item.firstAirDate || item.first_air_date || (year ? year + '-01-01' : null),
+        lastAirDate: item.lastAirDate || null,
+        status: item.status || 'Returning Series',
+        numberOfSeasons: parseInt(item.numberOfSeasons || item.number_of_seasons, 10) || mappedSeasons.length || 1,
+        numberOfEpisodes: parseInt(item.numberOfEpisodes || item.number_of_episodes, 10) || mappedSeasons.reduce((sum, s) => sum + (Number(s.episodeCount) || 0), 0),
+        contentRating: show.contentRating,
+        contentRatings: { results: show.contentRating ? [{ iso_3166_1: 'US', rating: show.contentRating }] : [] },
+        voteAverage: show.voteAverage,
+        voteCount: show.voteCount,
+        popularity: show.popularity,
+        genres: detailGenres(item),
+        credits: { cast: [], crew: [] },
+        networks: [],
+        externalIds: { tmdbId: show.tmdbId, tvdbId: show.tvdbId, imdbId: item.imdbId || null },
+        mediaInfo: show.mediaInfo,
+        keywords: [],
+        relatedVideos: [],
+        seasons: mappedSeasons,
+        watchProviders: [],
+        onUserWatchlist: false,
+        // Compatibility fields used by the embedded Fishbowl UI.
+        type: 'tv',
+        tmdbId: show.tmdbId,
+        tvdbId: show.tvdbId,
+        year: show.year,
+        rating: show.rating,
+        runtime: 'Series',
+        certification: show.certification,
+        genresLabel: show.genres,
+        remotePoster: show.remotePoster,
+        backdrop: show.backdrop
+    };
+}
+
+function rememberMedia(item, type) {
+    if (!item) return;
+    const normalized = toDiscoverItem(item, type);
+    const keys = [];
+    if (normalized.tmdbId) keys.push(type + ':' + normalized.tmdbId);
+    if (normalized.tvdbId) keys.push(type + ':tvdb:' + normalized.tvdbId);
+    keys.forEach(key => { mediaCache[key] = normalized; });
+    if (keys.length > 0) saveMediaCache();
+}
+
+function cachedMedia(type, id) {
+    return mediaCache[type + ':' + id] || mediaCache[type + ':tvdb:' + id] || null;
+}
+
+function tmdbApiKey() {
+    return appSettings.main.tmdbApiKey || appSettings.main.tmdbKey || appSettings.tmdbApiKey || (appSettings.tmdb && appSettings.tmdb.apiKey) || '';
+}
+
+async function tmdbApi(pathname, query = {}) {
+    const key = tmdbApiKey();
+    if (!key) return null;
+    const params = Object.assign({ api_key: key, language: 'en-US' }, query);
+    const qs = Object.keys(params).map(k => encodeURIComponent(k) + '=' + encodeURIComponent(params[k])).join('&');
+    return fetchJson('https://api.themoviedb.org/3' + pathname + '?' + qs, {
+        headers: { 'Accept': 'application/json' },
+        timeout: 8000
+    });
+}
+
+async function tmdbWebsiteSearch(query) {
+    const tmdbUrl = 'https://www.themoviedb.org/search/multi?query=' + encodeURIComponent(query);
+    const data = await fetchJson(tmdbUrl, {
+        headers: {
+            'Accept': 'application/json',
+            'Accept-Language': 'en-US,en;q=0.9',
+            'User-Agent': 'curl/8.12.0-DEV'
+        },
+        timeout: 6000
+    });
+    if (!data || !Array.isArray(data.results)) return [];
+    return data.results
+        .filter(item => item.media_type !== 'person' && (item.title || item.name))
+        .map(item => toDiscoverItem(item));
+}
+
+async function tmdbWebsiteDetails(type, id) {
+    try {
+        const html = await fetchJson('https://www.themoviedb.org/' + type + '/' + id, {
+            headers: {
+                'Accept': 'text/html,application/xhtml+xml',
+                'Accept-Language': 'en-US,en;q=0.9',
+                'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/124 Safari/537.36'
+            },
+            timeout: 7000
+        });
+        if (typeof html !== 'string') return null;
+        const meta = (name) => {
+            const re = new RegExp("<meta[^>]+(?:property|name)=[\"']" + name + "[\"'][^>]+content=[\"']([^\"']+)", 'i');
+            const m = html.match(re);
+            return m ? m[1] : null;
+        };
+        const rawTitle = meta('og:title') || (html.match(/<title>([^<]+)<\/title>/i) || [])[1] || '';
+        const title = rawTitle.replace(/\s*[—|-]\s*The Movie Database.*$/i, '').trim();
+        const poster = meta('og:image');
+        const overview = meta('og:description') || '';
+        const dateMatch = html.match(/"release_date":"([^"]+)"/) || html.match(/"first_air_date":"([^"]+)"/);
+        return toDiscoverItem({
+            id: parseInt(id, 10),
+            mediaType: type,
+            title: type === 'movie' ? title : null,
+            name: type === 'tv' ? title : null,
+            overview: overview,
+            posterPath: imagePath(poster),
+            release_date: type === 'movie' && dateMatch ? dateMatch[1] : undefined,
+            first_air_date: type === 'tv' && dateMatch ? dateMatch[1] : undefined
+        }, type);
+    } catch (e) {
+        return null;
+    }
+}
+
+async function sonarrLookupByTmdb(tmdbId) {
+    const keys = getStackKeys();
+    if (!keys.sonarr || !tmdbId) return null;
+    try {
+        const results = await fetchJson('http://127.0.0.1:8989/api/v3/series/lookup?term=' + encodeURIComponent('tmdb:' + tmdbId) + '&apiKey=' + keys.sonarr, { timeout: 5000 });
+        if (Array.isArray(results)) {
+            const match = results.find(s => Number(s.tmdbId) === Number(tmdbId) && s.tvdbId);
+            return match || results.find(s => s.tvdbId) || null;
+        }
+    } catch (e) {}
+    return null;
+}
+
+async function descriptorFor(type, id) {
+    const numericId = parseInt(id, 10) || 0;
+    const curated = CURATED_MEDIA.find(item =>
+        (Number(item.tmdbId) === numericId || Number(item.tvdbId) === numericId) && item.type === type
+    );
+    if (curated) return toDiscoverItem(curated, type);
+    const cached = cachedMedia(type, numericId);
+    if (cached) return cached;
+
+    const apiPath = type === 'tv' ? '/tv/' + numericId : '/movie/' + numericId;
+    try {
+        const api = await tmdbApi(apiPath);
+        if (api && (api.id || api.tmdbId)) {
+            const item = toDiscoverItem(api, type);
+            if (type === 'tv' && !item.seasons) {
+                const sonarr = await sonarrLookupByTmdb(numericId);
+                if (sonarr) {
+                    item.tvdbId = Number(sonarr.tvdbId) || item.tvdbId;
+                    item.seasons = sonarr.seasons || item.seasons;
+                }
+            }
+            rememberMedia(item, type);
+            return item;
+        }
+    } catch (e) {}
+
+    const web = await tmdbWebsiteDetails(type, numericId);
+    if (web) {
+        if (type === 'tv') {
+            const sonarr = await sonarrLookupByTmdb(numericId);
+            if (sonarr) {
+                web.tvdbId = Number(sonarr.tvdbId) || web.tvdbId;
+                web.seasons = sonarr.seasons || web.seasons;
+            }
+        }
+        rememberMedia(web, type);
+        return web;
+    }
+
+    const sonarr = type === 'tv' ? await sonarrLookupByTmdb(numericId) : null;
+    const fallback = toDiscoverItem({
+        id: numericId,
+        mediaType: type,
+        title: type === 'movie' ? 'Movie #' + numericId : null,
+        name: type === 'tv' ? 'Series #' + numericId : null,
+        tvdbId: sonarr ? sonarr.tvdbId : null,
+        seasons: sonarr ? sonarr.seasons : null
+    }, type);
+    return fallback;
+}
+
+async function compatibleSearch(query, page = 1, mediaType) {
+    const q = String(query || '').trim();
+    if (!q) return seerrPage([], page, 20);
+    const results = [];
+    const seen = new Set();
+    const add = (item) => {
+        if (!item || (mediaType && item.mediaType !== mediaType)) return;
+        const key = (item.mediaType || 'movie') + ':' + (item.tmdbId || item.tvdbId || item.id);
+        if (seen.has(key)) return;
+        seen.add(key);
+        results.push(item);
+    };
+
+    try {
+        const api = await tmdbApi('/search/multi', { query: q, page: page, include_adult: false });
+        if (api && Array.isArray(api.results)) {
+            api.results.forEach(item => {
+                if (item.media_type === 'person') return;
+                add(toDiscoverItem(item));
+            });
+        }
+    } catch (e) {}
+
+    if (results.length === 0) {
+        try {
+            (await tmdbWebsiteSearch(q)).forEach(add);
+        } catch (e) {}
+    }
+
+    curatedFor(mediaType).forEach(item => {
+        if ((item.title || item.name || '').toLowerCase().includes(q.toLowerCase()) ||
+            (item.overview || '').toLowerCase().includes(q.toLowerCase())) {
+            add(item);
+        }
+    });
+
+    const keys = getStackKeys();
+    if (keys.radarr && (!mediaType || mediaType === 'movie')) {
+        try {
+            const movies = await fetchJson('http://127.0.0.1:7878/api/v3/movie/lookup?term=' + encodeURIComponent(q) + '&apiKey=' + keys.radarr, { timeout: 4500 });
+            if (Array.isArray(movies)) movies.slice(0, 20).forEach(m => add(toDiscoverItem(Object.assign({}, m, {
+                mediaType: 'movie',
+                poster: extractImage(m.images, 'poster'),
+                backdrop: extractImage(m.images, 'fanart') || extractImage(m.images, 'poster')
+            }), 'movie')));
+        } catch (e) {}
+    }
+    if (keys.sonarr && (!mediaType || mediaType === 'tv')) {
+        try {
+            const series = await fetchJson('http://127.0.0.1:8989/api/v3/series/lookup?term=' + encodeURIComponent(q) + '&apiKey=' + keys.sonarr, { timeout: 4500 });
+            if (Array.isArray(series)) series.slice(0, 20).forEach(s => add(toDiscoverItem(Object.assign({}, s, {
+                mediaType: 'tv',
+                poster: extractImage(s.images, 'poster'),
+                backdrop: extractImage(s.images, 'fanart') || extractImage(s.images, 'poster')
+            }), 'tv')));
+        } catch (e) {}
+    }
+
+    results.forEach(item => rememberMedia(item, item.mediaType));
+    return seerrPage(results, page, 20);
+}
+
+async function createCompatibleRequest(body, user) {
+    const mediaType = (body.mediaType || body.type || 'movie').toLowerCase() === 'tv' ? 'tv' : 'movie';
+    let tmdbId = parseInt(body.mediaId || body.tmdbId || body.id || 0, 10) || 0;
+    let tvdbId = parseInt(body.tvdbId || 0, 10) || 0;
+    if (!tmdbId && !tvdbId) throw new Error('mediaId is required');
+
+    let descriptor = tmdbId ? await descriptorFor(mediaType, tmdbId) : null;
+    if (mediaType === 'tv' && descriptor && Number(descriptor.tvdbId) === tmdbId && descriptor.tmdbId && Number(descriptor.tmdbId) !== tmdbId) {
+        tmdbId = Number(descriptor.tmdbId);
+    }
+    const { title, year } = normalizeTitleYear(descriptor || body);
+    const mediaTitle = body.title || title;
+    const mediaYear = parseInt(body.year, 10) || year || 0;
+    if (mediaType === 'tv' && !tvdbId) {
+        tvdbId = Number(descriptor && descriptor.tvdbId) || 0;
+        if (!tvdbId) {
+            const sonarr = await sonarrLookupByTmdb(tmdbId);
+            if (sonarr) {
+                tvdbId = Number(sonarr.tvdbId) || 0;
+                if (!descriptor) descriptor = toDiscoverItem(Object.assign({}, sonarr, { mediaType: 'tv' }), 'tv');
+                if (sonarr.seasons && (!descriptor || !descriptor.seasons)) descriptor.seasons = sonarr.seasons;
+            }
+        }
+    }
+
+    const poster = (descriptor && descriptor.remotePoster) || body.remotePoster || '';
+    const backdrop = (descriptor && descriptor.backdrop) || body.backdrop || '';
+    const requestedBy = user || defaultUser();
+
+    const existing = findRequestEntry(tmdbId, tvdbId, mediaTitle);
+    if (existing) {
+        return { entry: existing, alreadyExists: true, pending: existing.status === 'pending' };
+    }
+
+    if ((mediaType === 'movie' && isMovieInDiskLibrary(mediaTitle, mediaYear)) ||
+        (mediaType === 'tv' && isTvInDiskLibrary(mediaTitle, mediaYear))) {
+        const entry = recordRequest({
+            title: mediaTitle,
+            tmdbId: tmdbId,
+            tvdbId: tvdbId,
+            year: mediaYear,
+            remotePoster: poster,
+            backdrop: backdrop
+        }, mediaType, 4, 'in_library', { requestedByUserId: requestedBy.id, requestedAt: new Date().toISOString() });
+        return { entry: entry, alreadyExists: true, hasFile: true };
+    }
+
+    const keys = getStackKeys();
+    let seasonsConfig = [];
+    if (mediaType === 'tv') {
+        if (body.seasons === 'all' || body.seasons === undefined || body.seasons === null) {
+            seasonsConfig = (descriptor && Array.isArray(descriptor.seasons) ? descriptor.seasons : []).map(s => ({
+                seasonNumber: Number(s.seasonNumber) || Number(s) || 1,
+                monitored: true
+            }));
+        } else if (Array.isArray(body.seasons)) {
+            seasonsConfig = body.seasons.map(n => ({ seasonNumber: parseInt(n, 10) || 1, monitored: true }));
+        }
+        if (seasonsConfig.length === 0) seasonsConfig = [{ seasonNumber: 1, monitored: true }];
+    }
+
+    const rootPath = body.rootFolder || body.rootFolderPath || (mediaType === 'movie'
+        ? '/storage/emulated/0/FishbowlMedia/Movies'
+        : '/storage/emulated/0/FishbowlMedia/TV');
+    let profileId = parseInt(body.profileId || body.qualityProfileId || 4, 10) || 4;
+
+    if (mediaType === 'movie') {
+        const online = await probePort(7878, '/api/v3/system/status');
+        if (!online || !keys.radarr) {
+            const entry = recordRequest({
+                title: mediaTitle,
+                tmdbId: tmdbId,
+                year: mediaYear,
+                remotePoster: poster,
+                backdrop: backdrop
+            }, 'movie', profileId, 'pending', {
+                requestedByUserId: requestedBy.id,
+                rootFolderPath: rootPath,
+                titleSlug: (mediaTitle.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '') + '-' + tmdbId)
+            });
+            return { entry: entry, pending: true };
+        }
+        const existingMovies = await getRadarrExistingMovies(keys.radarr);
+        const match = existingMovies.find(m => Number(m.tmdbId) === Number(tmdbId) || (m.title || '').toLowerCase() === mediaTitle.toLowerCase());
+        if (match) {
+            const entry = recordRequest({
+                title: mediaTitle,
+                tmdbId: tmdbId,
+                year: mediaYear,
+                remotePoster: poster,
+                backdrop: backdrop
+            }, 'movie', match.qualityProfileId || profileId, match.hasFile ? 'in_library' : 'approved', {
+                requestedByUserId: requestedBy.id,
+                rootFolderPath: match.rootFolderPath || rootPath
+            });
+            return { entry: entry, alreadyExists: true, hasFile: !!match.hasFile };
+        }
+        const profiles = await getRadarrQualityProfiles(keys.radarr);
+        if (!profiles.some(p => p.id === profileId)) profileId = (profiles.find(p => (p.name || '').toLowerCase().includes('1080p')) || profiles[0] || { id: 4 }).id;
+        const rootFolders = await getRadarrRootFolders(keys.radarr);
+        const actualRoot = rootFolders.includes(rootPath) ? rootPath : (rootFolders[0] || rootPath);
+        const cleanSlug = mediaTitle.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '') + '-' + tmdbId;
+        try {
+            const res = await fetchJson('http://127.0.0.1:7878/api/v3/movie?apiKey=' + keys.radarr, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'X-Api-Key': keys.radarr },
+                body: {
+                    title: mediaTitle,
+                    tmdbId: tmdbId,
+                    year: mediaYear || undefined,
+                    qualityProfileId: profileId,
+                    rootFolderPath: actualRoot,
+                    monitored: true,
+                    titleSlug: cleanSlug,
+                    addOptions: { searchForMovie: true }
+                }
+            });
+            const entry = recordRequest({
+                title: mediaTitle,
+                tmdbId: tmdbId,
+                year: mediaYear,
+                remotePoster: poster,
+                backdrop: backdrop
+            }, 'movie', profileId, 'approved', {
+                requestedByUserId: requestedBy.id,
+                rootFolderPath: actualRoot,
+                titleSlug: cleanSlug,
+                radarrId: res && res.id
+            });
+            return { entry: entry };
+        } catch (err) {
+            const msg = (err.message || '').toLowerCase();
+            if (msg.includes('already exists') || msg.includes('existsvalidator')) {
+                const entry = recordRequest({
+                    title: mediaTitle,
+                    tmdbId: tmdbId,
+                    year: mediaYear,
+                    remotePoster: poster,
+                    backdrop: backdrop
+                }, 'movie', profileId, 'approved', { requestedByUserId: requestedBy.id, rootFolderPath: actualRoot });
+                return { entry: entry, alreadyExists: true };
+            }
+            if (msg.includes('econnrefused') || msg.includes('socket') || msg.includes('timeout')) {
+                const entry = recordRequest({
+                    title: mediaTitle,
+                    tmdbId: tmdbId,
+                    year: mediaYear,
+                    remotePoster: poster,
+                    backdrop: backdrop
+                }, 'movie', profileId, 'pending', { requestedByUserId: requestedBy.id, rootFolderPath: actualRoot, titleSlug: cleanSlug });
+                return { entry: entry, pending: true };
+            }
+            throw err;
+        }
+    } else {
+        if (!tvdbId) throw new Error('TVDB id is required for this series');
+        const online = await probePort(8989, '/api/v3/system/status');
+        if (!online || !keys.sonarr) {
+            const entry = recordRequest({
+                title: mediaTitle,
+                tmdbId: tmdbId,
+                tvdbId: tvdbId,
+                year: mediaYear,
+                remotePoster: poster,
+                backdrop: backdrop
+            }, 'tv', profileId, 'pending', {
+                requestedByUserId: requestedBy.id,
+                rootFolderPath: rootPath,
+                seasons: seasonsConfig,
+                titleSlug: (mediaTitle.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '') + '-' + tvdbId)
+            });
+            return { entry: entry, pending: true };
+        }
+        const existingSeries = await getSonarrExistingSeries(keys.sonarr);
+        const match = existingSeries.find(s => Number(s.tvdbId) === Number(tvdbId) || (s.title || '').toLowerCase() === mediaTitle.toLowerCase());
+        if (match) {
+            const complete = match.percentOfEpisodes === 100 || (match.statistics && match.statistics.percentOfEpisodes === 100);
+            const entry = recordRequest({
+                title: mediaTitle,
+                tmdbId: tmdbId,
+                tvdbId: tvdbId,
+                year: mediaYear,
+                remotePoster: poster,
+                backdrop: backdrop
+            }, 'tv', match.qualityProfileId || profileId, complete ? 'in_library' : 'approved', {
+                requestedByUserId: requestedBy.id,
+                rootFolderPath: match.rootFolderPath || rootPath,
+                seasons: seasonsConfig
+            });
+            return { entry: entry, alreadyExists: true, hasFile: complete };
+        }
+        const profiles = await getSonarrQualityProfiles(keys.sonarr);
+        if (!profiles.some(p => p.id === profileId)) profileId = (profiles.find(p => (p.name || '').toLowerCase().includes('1080p')) || profiles[0] || { id: 4 }).id;
+        const rootFolders = await getSonarrRootFolders(keys.sonarr);
+        const actualRoot = rootFolders.includes(rootPath) ? rootPath : (rootFolders[0] || rootPath);
+        const cleanSlug = mediaTitle.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '') + '-' + tvdbId;
+        try {
+            const res = await fetchJson('http://127.0.0.1:8989/api/v3/series?apiKey=' + keys.sonarr, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'X-Api-Key': keys.sonarr },
+                body: {
+                    title: mediaTitle,
+                    tmdbId: tmdbId,
+                    tvdbId: tvdbId,
+                    year: mediaYear || undefined,
+                    qualityProfileId: profileId,
+                    languageProfileId: 1,
+                    rootFolderPath: actualRoot,
+                    monitored: true,
+                    titleSlug: cleanSlug,
+                    seasons: seasonsConfig,
+                    addOptions: { searchForMissingEpisodes: true }
+                }
+            });
+            const entry = recordRequest({
+                title: mediaTitle,
+                tmdbId: tmdbId,
+                tvdbId: tvdbId,
+                year: mediaYear,
+                remotePoster: poster,
+                backdrop: backdrop
+            }, 'tv', profileId, 'approved', {
+                requestedByUserId: requestedBy.id,
+                rootFolderPath: actualRoot,
+                seasons: seasonsConfig,
+                titleSlug: cleanSlug,
+                sonarrId: res && res.id
+            });
+            return { entry: entry };
+        } catch (err) {
+            const msg = (err.message || '').toLowerCase();
+            if (msg.includes('already exists') || msg.includes('existsvalidator')) {
+                const entry = recordRequest({
+                    title: mediaTitle,
+                    tmdbId: tmdbId,
+                    tvdbId: tvdbId,
+                    year: mediaYear,
+                    remotePoster: poster,
+                    backdrop: backdrop
+                }, 'tv', profileId, 'approved', { requestedByUserId: requestedBy.id, rootFolderPath: actualRoot, seasons: seasonsConfig });
+                return { entry: entry, alreadyExists: true };
+            }
+            if (msg.includes('econnrefused') || msg.includes('socket') || msg.includes('timeout')) {
+                const entry = recordRequest({
+                    title: mediaTitle,
+                    tmdbId: tmdbId,
+                    tvdbId: tvdbId,
+                    year: mediaYear,
+                    remotePoster: poster,
+                    backdrop: backdrop
+                }, 'tv', profileId, 'pending', { requestedByUserId: requestedBy.id, rootFolderPath: actualRoot, seasons: seasonsConfig, titleSlug: cleanSlug });
+                return { entry: entry, pending: true };
+            }
+            throw err;
+        }
+    }
+}
+
+function requestCounts() {
+    const counts = { total: requestHistory.length, movie: 0, tv: 0, pending: 0, approved: 0, declined: 0, processing: 0, available: 0, completed: 0 };
+    requestHistory.forEach(entry => {
+        if (entry.type === 'tv') counts.tv++; else counts.movie++;
+        const status = requestStatusNumber(entry);
+        if (status === 1) counts.pending++;
+        else if (status === 2) counts.approved++;
+        else if (status === 3) counts.declined++;
+        else if (status === 5) counts.completed++;
+        const mediaStatus = mediaStatusNumber(entry);
+        if (mediaStatus === 3) counts.processing++;
+        if (mediaStatus === 5) counts.available++;
+    });
+    return counts;
+}
+
+function sortRequests(entries, sort) {
+    const sorted = entries.slice();
+    const mode = String(sort || '').toLowerCase();
+    if (mode.includes('modified')) sorted.sort((a, b) => String(b.updatedAt || b.requestedAt || '').localeCompare(String(a.updatedAt || a.requestedAt || '')));
+    else sorted.sort((a, b) => String(b.requestedAt || b.createdAt || '').localeCompare(String(a.requestedAt || a.createdAt || '')));
+    return sorted;
+}
+
+let isReconcilingRequests = false;
+async function reconcileRequestStatuses() {
+    if (isReconcilingRequests) return;
+    isReconcilingRequests = true;
+    try {
+        const keys = getStackKeys();
+        let changed = false;
+        const approvedMovies = requestHistory.filter(r => r.type === 'movie' && r.status === 'approved');
+        if (approvedMovies.length > 0 && keys.radarr) {
+            const movies = await getRadarrExistingMovies(keys.radarr);
+            approvedMovies.forEach(entry => {
+                const match = movies.find(m => Number(m.tmdbId) === Number(entry.tmdbId) || (m.title || '').toLowerCase() === (entry.title || '').toLowerCase());
+                if (match) {
+                    if (match.hasFile) {
+                        entry.status = 'in_library';
+                        entry.updatedAt = new Date().toISOString();
+                        changed = true;
+                    }
+                    if (match.id && !entry.radarrId) { entry.radarrId = match.id; changed = true; }
+                }
+            });
+        }
+        const approvedTv = requestHistory.filter(r => r.type === 'tv' && r.status === 'approved');
+        if (approvedTv.length > 0 && keys.sonarr) {
+            const series = await getSonarrExistingSeries(keys.sonarr);
+            approvedTv.forEach(entry => {
+                const match = series.find(s => Number(s.tvdbId) === Number(entry.tvdbId) || (s.title || '').toLowerCase() === (entry.title || '').toLowerCase());
+                if (match) {
+                    if (match.id && !entry.sonarrId) { entry.sonarrId = match.id; changed = true; }
+                    const complete = match.percentOfEpisodes === 100 || (match.statistics && match.statistics.percentOfEpisodes === 100);
+                    if (complete) {
+                        entry.status = 'in_library';
+                        entry.updatedAt = new Date().toISOString();
+                        changed = true;
+                    }
+                }
+            });
+        }
+        if (changed) saveRequests();
+    } catch (e) {
+    } finally {
+        isReconcilingRequests = false;
+    }
+}
+setInterval(() => { reconcileRequestStatuses().catch(() => {}); }, 60000);
+
+async function radarrSettingsJson() {
+    const keys = getStackKeys();
+    const profiles = keys.radarr ? await getRadarrQualityProfiles(keys.radarr) : [{ id: 4, name: 'HD-1080p' }];
+    const folders = keys.radarr ? await getRadarrRootFolders(keys.radarr) : ['/storage/emulated/0/FishbowlMedia/Movies'];
+    const defProfile = profiles.find(p => (p.name || '').toLowerCase().includes('1080p')) || profiles[0] || { id: 4, name: 'HD-1080p' };
+    return [{
+        id: 0,
+        name: 'Radarr',
+        hostname: '127.0.0.1',
+        port: 7878,
+        apiKey: keys.radarr || '',
+        useSsl: false,
+        baseUrl: '',
+        activeProfileId: defProfile.id,
+        activeProfileName: defProfile.name,
+        activeDirectory: folders[0] || '',
+        is4k: false,
+        minimumAvailability: 'released',
+        isDefault: true,
+        externalUrl: null,
+        syncEnabled: false,
+        preventSearch: false,
+        tagRequests: false,
+        tags: [],
+        profiles: profiles.map(p => ({ id: p.id, name: p.name })),
+        rootFolders: folders.map((p, i) => ({ id: i, path: p }))
+    }];
+}
+
+async function sonarrSettingsJson() {
+    const keys = getStackKeys();
+    const profiles = keys.sonarr ? await getSonarrQualityProfiles(keys.sonarr) : [{ id: 4, name: 'HD-1080p' }];
+    const folders = keys.sonarr ? await getSonarrRootFolders(keys.sonarr) : ['/storage/emulated/0/FishbowlMedia/TV'];
+    const defProfile = profiles.find(p => (p.name || '').toLowerCase().includes('1080p')) || profiles[0] || { id: 4, name: 'HD-1080p' };
+    return [{
+        id: 0,
+        name: 'Sonarr',
+        hostname: '127.0.0.1',
+        port: 8989,
+        apiKey: keys.sonarr || '',
+        useSsl: false,
+        baseUrl: '',
+        activeProfileId: defProfile.id,
+        activeProfileName: defProfile.name,
+        activeDirectory: folders[0] || '',
+        activeAnimeProfileId: null,
+        activeAnimeProfileName: null,
+        activeAnimeDirectory: null,
+        activeLanguageProfileId: 1,
+        is4k: false,
+        enableSeasonFolders: true,
+        isDefault: true,
+        externalUrl: null,
+        syncEnabled: false,
+        preventSearch: false,
+        tagRequests: false,
+        tags: [],
+        profiles: profiles.map(p => ({ id: p.id, name: p.name })),
+        rootFolders: folders.map((p, i) => ({ id: i, path: p }))
+    }];
+}
+
+function serviceServerJson(settings, is4k = false) {
+    return {
+        id: settings.id,
+        name: settings.name,
+        is4k: is4k,
+        isDefault: true,
+        activeProfileId: settings.activeProfileId,
+        activeDirectory: settings.activeDirectory,
+        activeAnimeProfileId: null,
+        activeAnimeDirectory: null,
+        activeLanguageProfileId: settings.activeLanguageProfileId || null,
+        activeAnimeLanguageProfileId: null,
+        activeTags: [],
+        activeAnimeTags: []
+    };
+}
+
+const LANGUAGE_LIST = [
+    { iso_639_1: 'en', english_name: 'English', name: 'English' },
+    { iso_639_1: 'es', english_name: 'Spanish', name: 'Español' },
+    { iso_639_1: 'fr', english_name: 'French', name: 'Français' },
+    { iso_639_1: 'de', english_name: 'German', name: 'Deutsch' },
+    { iso_639_1: 'it', english_name: 'Italian', name: 'Italiano' },
+    { iso_639_1: 'ja', english_name: 'Japanese', name: '日本語' },
+    { iso_639_1: 'ko', english_name: 'Korean', name: '한국어' },
+    { iso_639_1: 'zh', english_name: 'Chinese', name: '中文' },
+    { iso_639_1: 'hi', english_name: 'Hindi', name: 'हिन्दी' },
+    { iso_639_1: 'pt', english_name: 'Portuguese', name: 'Português' }
+];
+
+const GENRE_SLIDER = Object.keys(GENRE_IDS)
+    .filter((name, index, arr) => arr.indexOf(name) === index && name !== 'Sci-Fi')
+    .map(name => ({ id: GENRE_IDS[name], name: name, backdrops: [] }));
+
+async function handleSeerrCompatibility(req, res, parsed) {
+    const pathname = parsed.pathname || '';
+    if (!pathname.startsWith('/api/v1/')) return false;
+    const api = pathname.slice('/api/v1/'.length);
+    const method = (req.method || 'GET').toUpperCase();
+    const user = currentUser(req);
+
+    try {
+        if (api === 'status') {
+            sendJson(res, 200, {
+                version: SEERR_COMPAT_VERSION,
+                commitTag: 'v' + SEERR_COMPAT_VERSION,
+                updateAvailable: false,
+                commitsBehind: 0,
+                appData: { version: SEERR_COMPAT_VERSION, initialized: true },
+                status: 'ok',
+                requestsCount: requestHistory.length,
+                app: 'Fishbowl Seerr',
+                uptime: process.uptime(),
+                nodeVersion: process.version
+            });
+            return true;
+        }
+
+        if (api === 'settings/public') {
+            sendJson(res, 200, {
+                initialize: true,
+                applicationTitle: appSettings.main.applicationTitle || 'Fishbowl Seerr',
+                applicationUrl: publicBaseUrl(),
+                mediaServerType: 2,
+                localLogin: false,
+                newPlexLogin: false,
+                hideAvailable: false,
+                partialRequestsEnabled: true,
+                defaultPermissions: 32 | 128 | 16384 | 262144 | 524288,
+                enableSpecialEpisodes: false
+            });
+            return true;
+        }
+
+        if (api === 'auth/jellyfin/quickconnect/initiate' && method === 'POST') {
+            try {
+                const result = await initiateJellyfinQuickConnect();
+                if (!result || !result.Secret || !result.Code) {
+                    console.log('[Auth] Jellyfin Quick Connect initiate returned no code/secret');
+                    sendJson(res, 404, { message: 'Quick Connect is not available' });
+                    return true;
+                }
+                console.log('[Auth] Jellyfin Quick Connect initiated');
+                sendJson(res, 200, { code: result.Code, secret: result.Secret });
+            } catch (e) {
+                const disabled = e.message.includes('HTTP 401') || e.message.toLowerCase().includes('disabled');
+                console.log('[Auth] Jellyfin Quick Connect initiate failed: ' + e.message);
+                sendJson(res, disabled ? 404 : 502, { message: disabled ? 'Quick Connect is disabled on this Jellyfin server' : 'Quick Connect initiate failed' });
+            }
+            return true;
+        }
+
+        if (api === 'auth/jellyfin/quickconnect/authenticate' && method === 'POST') {
+            const body = await readRequestBody(req);
+            const secret = body.secret || body.Secret || '';
+            if (!secret) {
+                sendJson(res, 400, { message: 'Quick Connect secret is required' });
+                return true;
+            }
+            const jellyfinUser = await authenticateJellyfinQuickConnect(secret);
+            if (!jellyfinUser) {
+                sendJson(res, 401, { message: 'Quick Connect was not authorized' });
+                return true;
+            }
+            const username = jellyfinUser.Name || '';
+            const record = upsertJellyfinUser(jellyfinUser, username);
+            const cookie = setSessionCookie(record.id);
+            console.log('[Auth] Jellyfin Quick Connect login succeeded for "' + username + '"');
+            sendJson(res, 200, seerrUserJson(record), { 'Set-Cookie': cookie });
+            return true;
+        }
+
+        if (api === 'auth/jellyfin' && method === 'POST') {
+            const body = await readRequestBody(req);
+            const username = body.username || body.Username || body.email || '';
+            const password = body.password !== undefined ? body.password : body.Pw;
+            const passwordPresent = password !== undefined && password !== null;
+            console.log('[Auth] Jellyfin password login request user="' + username +
+                '" keys=' + Object.keys(body).join(',') +
+                ' passwordPresent=' + passwordPresent +
+                ' passwordLength=' + (passwordPresent ? String(password).length : 0) +
+                ' authType=' + (body.authType || body.AuthType || 'jellyfin'));
+            const jellyfinUser = await authenticateJellyfin(username, password);
+            if (!jellyfinUser) {
+                sendJson(res, 401, { message: 'Invalid Jellyfin username or password' });
+                return true;
+            }
+            const record = upsertJellyfinUser(jellyfinUser, username);
+            const cookie = setSessionCookie(record.id);
+            sendJson(res, 200, seerrUserJson(record), { 'Set-Cookie': cookie });
+            return true;
+        }
+
+        if (api === 'auth/me' && method === 'GET') {
+            if (!user) {
+                sendJson(res, 403, { message: 'Unauthorized' });
+                return true;
+            }
+            sendJson(res, 200, seerrUserJson(user));
+            return true;
+        }
+
+        if (api === 'auth/logout' && method === 'POST') {
+            sendJson(res, 200, { success: true }, { 'Set-Cookie': clearSessionCookie(req) });
+            return true;
+        }
+
+        if (api === 'auth/local' && method === 'POST') {
+            sendJson(res, 403, { message: 'Local login is disabled. Sign in with Jellyfin.' });
+            return true;
+        }
+
+        if (api === 'user/quota' || /^user\/\d+\/quota$/.test(api)) {
+            sendJson(res, 200, {
+                movie: { days: 7, limit: 0, used: 0, remaining: 0, restricted: false },
+                tv: { days: 7, limit: 0, used: 0, remaining: 0, restricted: false }
+            });
+            return true;
+        }
+
+        if (api === 'discover/trending' || api === 'discover/movies' || api === 'discover/tv') {
+            const type = api === 'discover/movies' ? 'movie' : (api === 'discover/tv' ? 'tv' : null);
+            const page = parseInt(parsed.query.page, 10) || 1;
+            sendJson(res, 200, seerrPage(curatedFor(type), page, 20));
+            return true;
+        }
+
+        if (api === 'discover/movies/top' || api === 'discover/tv/top') {
+            const type = api.includes('/movies/') ? 'movie' : 'tv';
+            const limit = parseInt(parsed.query.limit, 10) || 20;
+            const offset = parseInt(parsed.query.offset, 10) || 0;
+            const page = Math.floor(offset / Math.max(1, limit)) + 1;
+            sendJson(res, 200, seerrPage(curatedFor(type), page, limit));
+            return true;
+        }
+
+        if (api === 'discover/movies/upcoming' || api === 'discover/tv/upcoming') {
+            const type = api.includes('/movies/') ? 'movie' : 'tv';
+            const page = parseInt(parsed.query.page, 10) || 1;
+            const upcoming = curatedFor(type).filter(item => Number(item.year) >= 2025);
+            sendJson(res, 200, seerrPage(upcoming, page, 20));
+            return true;
+        }
+
+        if (api === 'discover/watchlist') {
+            sendJson(res, 200, seerrPage([], parseInt(parsed.query.page, 10) || 1, 20));
+            return true;
+        }
+
+        if (api === 'discover/genreslider/movie' || api === 'discover/genreslider/tv') {
+            sendJson(res, 200, GENRE_SLIDER);
+            return true;
+        }
+
+        if (api === 'settings/discover') {
+            sendJson(res, 200, []);
+            return true;
+        }
+
+        if (api === 'languages') {
+            sendJson(res, 200, LANGUAGE_LIST);
+            return true;
+        }
+
+        if (api === 'search' && (parsed.query.query !== undefined || parsed.query.page !== undefined || parsed.query.type !== undefined)) {
+            const page = parseInt(parsed.query.page, 10) || 1;
+            const type = parsed.query.type === 'tv' ? 'tv' : (parsed.query.type === 'movie' ? 'movie' : null);
+            sendJson(res, 200, await compatibleSearch(parsed.query.query || '', page, type));
+            return true;
+        }
+
+        if (api === 'movie' || api === 'tv') {
+            sendJson(res, 404, { message: 'Not found' });
+            return true;
+        }
+
+        if (/^movie\/\d+$/.test(api)) {
+            const id = parseInt(api.split('/')[1], 10);
+            const item = await descriptorFor('movie', id);
+            sendJson(res, 200, toMovieDetails(item));
+            return true;
+        }
+
+        if (/^tv\/tvdb\/\d+$/.test(api)) {
+            const tvdbId = parseInt(api.split('/')[2], 10);
+            let item = cachedMedia('tv', tvdbId);
+            if (!item) {
+                const keys = getStackKeys();
+                if (keys.sonarr) {
+                    try {
+                        const series = await getSonarrExistingSeries(keys.sonarr);
+                        const match = series.find(s => Number(s.tvdbId) === tvdbId);
+                        if (match) item = toDiscoverItem(Object.assign({}, match, { mediaType: 'tv', poster: extractImage(match.images, 'poster') }), 'tv');
+                    } catch (e) {}
+                }
+            }
+            if (!item) item = toDiscoverItem({ mediaType: 'tv', id: tvdbId, tvdbId: tvdbId, name: 'Series #' + tvdbId }, 'tv');
+            sendJson(res, 200, toTvDetails(item));
+            return true;
+        }
+
+        if (/^tv\/\d+$/.test(api)) {
+            const id = parseInt(api.split('/')[1], 10);
+            const item = await descriptorFor('tv', id);
+            sendJson(res, 200, toTvDetails(item));
+            return true;
+        }
+
+        if (/^movie\/\d+\/(similar|recommendations)$/.test(api)) {
+            const parts = api.split('/');
+            const item = await descriptorFor('movie', parseInt(parts[1], 10));
+            const results = curatedFor('movie').filter(x => x.id !== item.id).slice(0, 12);
+            sendJson(res, 200, seerrPage(results, parseInt(parsed.query.page, 10) || 1, 20));
+            return true;
+        }
+
+        if (/^tv\/\d+\/(similar|recommendations)$/.test(api)) {
+            const parts = api.split('/');
+            const item = await descriptorFor('tv', parseInt(parts[1], 10));
+            const results = curatedFor('tv').filter(x => x.id !== item.id).slice(0, 12);
+            sendJson(res, 200, seerrPage(results, parseInt(parsed.query.page, 10) || 1, 20));
+            return true;
+        }
+
+        if (/^collection\/\d+$/.test(api)) {
+            const id = parseInt(api.split('/')[1], 10);
+            sendJson(res, 200, { id: id, name: 'Collection', overview: '', posterPath: null, backdropPath: null, parts: [] });
+            return true;
+        }
+
+        if (/^person\/\d+\/combined_credits$/.test(api)) {
+            sendJson(res, 200, { cast: [], crew: [] });
+            return true;
+        }
+
+        if (/^person\/\d+$/.test(api)) {
+            const id = parseInt(api.split('/')[1], 10);
+            sendJson(res, 200, { id: id, name: 'Person #' + id, biography: '', birthday: null, deathday: null, placeOfBirth: null, profilePath: null, knownForDepartment: null, popularity: 0 });
+            return true;
+        }
+
+        if (api === 'media' && method === 'GET') {
+            const take = Math.min(100, parseInt(parsed.query.take, 10) || 20);
+            const results = requestHistory
+                .filter(entry => entry.status === 'in_library')
+                .slice(0, take)
+                .map(entry => {
+                    const request = toSeerrRequest(entry);
+                    return request.media;
+                });
+            sendJson(res, 200, { page: 1, totalPages: 1, totalResults: results.length, results: results });
+            return true;
+        }
+
+        if (api === 'request/count' && method === 'GET') {
+            const counts = requestCounts();
+            sendJson(res, 200, Object.assign({}, counts, {
+                total: requestHistory.length,
+                pending: counts.pending,
+                approved: counts.approved
+            }));
+            return true;
+        }
+
+        if (api === 'request' && method === 'GET') {
+            const skip = parseInt(parsed.query.skip, 10) || 0;
+            const take = Math.min(100, parseInt(parsed.query.take, 10) || 50);
+            const filter = String(parsed.query.filter || '').toLowerCase();
+            let entries = requestHistory.slice();
+            if (filter === 'pending' || filter === 'approved' || filter === 'processing' || filter === 'available' || filter === 'completed' || filter === 'failed' || filter === 'declined') {
+                entries = entries.filter(entry => {
+                    const status = requestStatusNumber(entry);
+                    if (filter === 'pending') return status === 1;
+                    if (filter === 'approved' || filter === 'processing') return status === 2;
+                    if (filter === 'available' || filter === 'completed') return status === 5;
+                    if (filter === 'declined') return status === 3;
+                    if (filter === 'failed') return status === 4;
+                    return true;
+                });
+            }
+            if (parsed.query.requestedBy) {
+                const requestedBy = parseInt(parsed.query.requestedBy, 10);
+                entries = entries.filter(entry => Number(requestUserFor(entry).id) === requestedBy);
+            }
+            entries = sortRequests(entries, parsed.query.sort);
+            const page = Math.floor(skip / Math.max(1, take)) + 1;
+            const results = entries.slice(skip, skip + take).map(toSeerrRequest);
+            sendJson(res, 200, {
+                pageInfo: { pages: Math.max(1, Math.ceil(entries.length / Math.max(1, take))), pageSize: take, results: entries.length, page: page },
+                results: results,
+                total: entries.length,
+                pending: requestCounts().pending,
+                approved: requestCounts().approved
+            });
+            return true;
+        }
+
+        if (api === 'request' && method === 'POST') {
+            const body = await readRequestBody(req);
+            if (!body.mediaId && !body.tmdbId && !body.tvdbId && (body.item || body.title)) return false;
+            const outcome = await createCompatibleRequest(body, user);
+            const request = toSeerrRequest(outcome.entry);
+            const status = outcome.pending ? 202 : 200;
+            sendJson(res, status, Object.assign({}, request, {
+                success: true,
+                pending: !!outcome.pending,
+                alreadyExists: !!outcome.alreadyExists,
+                hasFile: !!outcome.hasFile,
+                message: outcome.pending
+                    ? 'Request saved. It will dispatch automatically when the automation service starts.'
+                    : (outcome.alreadyExists ? 'Request already exists.' : 'Request submitted successfully.')
+            }));
+            return true;
+        }
+
+        if (/^request\/\d+\/approve$/.test(api) && method === 'POST') {
+            const id = parseInt(api.split('/')[1], 10);
+            const entry = requestHistory.find(r => Number(r.id) === id);
+            if (!entry) { sendJson(res, 404, { message: 'Request not found' }); return true; }
+            entry.status = 'approved';
+            entry.updatedAt = new Date().toISOString();
+            saveRequests();
+            sendJson(res, 200, toSeerrRequest(entry));
+            return true;
+        }
+
+        if (/^request\/\d+\/decline$/.test(api) && method === 'POST') {
+            const id = parseInt(api.split('/')[1], 10);
+            const entry = requestHistory.find(r => Number(r.id) === id);
+            if (!entry) { sendJson(res, 404, { message: 'Request not found' }); return true; }
+            entry.status = 'declined';
+            entry.updatedAt = new Date().toISOString();
+            saveRequests();
+            sendJson(res, 200, toSeerrRequest(entry));
+            return true;
+        }
+
+        if (/^request\/\d+\/retry$/.test(api) && method === 'POST') {
+            const id = parseInt(api.split('/')[1], 10);
+            const entry = requestHistory.find(r => Number(r.id) === id);
+            if (!entry) { sendJson(res, 404, { message: 'Request not found' }); return true; }
+            if (entry.status === 'failed' || entry.status === 'declined') entry.status = 'pending';
+            delete entry.lastError;
+            entry.updatedAt = new Date().toISOString();
+            saveRequests();
+            dispatchPendingRequests().catch(() => {});
+            sendJson(res, 200, toSeerrRequest(entry));
+            return true;
+        }
+
+        if (/^request\/\d+$/.test(api)) {
+            const id = parseInt(api.split('/')[1], 10);
+            const entry = requestHistory.find(r => Number(r.id) === id);
+            if (!entry) { sendJson(res, 404, { message: 'Request not found' }); return true; }
+            if (method === 'GET') {
+                sendJson(res, 200, toSeerrRequest(entry));
+                return true;
+            }
+            if (method === 'DELETE') {
+                const keys = getStackKeys();
+                let removed = false;
+                if (entry.type === 'movie' && keys.radarr) removed = await cancelRadarrMovie(entry.tmdbId, entry.title, keys.radarr);
+                if (entry.type === 'tv' && keys.sonarr) removed = await cancelSonarrSeries(entry.tvdbId, entry.title, keys.sonarr);
+                requestHistory = requestHistory.filter(r => r !== entry);
+                saveRequests();
+                sendJson(res, 200, { success: true, unlinkedFromAutomation: removed });
+                return true;
+            }
+        }
+
+        if (api === 'issue/count') {
+            sendJson(res, 200, { total: 0, video: 0, audio: 0, subtitles: 0, others: 0, open: 0, closed: 0 });
+            return true;
+        }
+
+        if (api === 'issue' && method === 'GET') {
+            sendJson(res, 200, { pageInfo: { pages: 0, pageSize: 20, results: 0, page: 1 }, results: [] });
+            return true;
+        }
+
+        if (api === 'issue' && method === 'POST') {
+            sendJson(res, 200, { id: Date.now(), issueType: 4, status: 1, problemSeason: 0, problemEpisode: 0, comments: [], createdBy: seerrUserJson(user || defaultUser()) });
+            return true;
+        }
+
+        if (/^issue\/\d+$/.test(api)) {
+            if (method === 'DELETE') { sendEmpty(res, 204); return true; }
+            sendJson(res, 200, { id: parseInt(api.split('/')[1], 10), issueType: 4, status: 1, problemSeason: 0, problemEpisode: 0, comments: [] });
+            return true;
+        }
+
+        if (api === 'watchlist' && method === 'POST') {
+            sendJson(res, 200, {});
+            return true;
+        }
+
+        if (/^watchlist\/\d+$/.test(api) && method === 'DELETE') {
+            sendJson(res, 200, {});
+            return true;
+        }
+
+        if (api === 'settings/radarr') {
+            sendJson(res, 200, await radarrSettingsJson());
+            return true;
+        }
+
+        if (api === 'settings/sonarr') {
+            sendJson(res, 200, await sonarrSettingsJson());
+            return true;
+        }
+
+        if (api === 'service/radarr' || api === 'service/sonarr') {
+            const settings = api.endsWith('radarr') ? await radarrSettingsJson() : await sonarrSettingsJson();
+            sendJson(res, 200, [serviceServerJson(settings[0])]);
+            return true;
+        }
+
+        if (/^service\/(radarr|sonarr)\/\d+$/.test(api)) {
+            const settings = api.includes('/radarr/') ? await radarrSettingsJson() : await sonarrSettingsJson();
+            const s = settings[0];
+            sendJson(res, 200, {
+                server: serviceServerJson(s),
+                profiles: s.profiles,
+                rootFolders: s.rootFolders,
+                languageProfiles: api.includes('/sonarr/') ? [{ id: 1, name: 'English' }] : null,
+                tags: []
+            });
+            return true;
+        }
+
+        if (/^service\/sonarr\/lookup\/\d+$/.test(api)) {
+            const tmdbId = parseInt(api.split('/')[3], 10);
+            const sonarr = await sonarrLookupByTmdb(tmdbId);
+            sendJson(res, 200, sonarr ? [{
+                tvdbId: sonarr.tvdbId,
+                title: sonarr.title,
+                year: sonarr.year,
+                overview: sonarr.overview,
+                remotePoster: extractImage(sonarr.images, 'poster')
+            }] : []);
+            return true;
+        }
+
+        if (api === 'settings/notifications/webhook') {
+            if (method === 'GET') {
+                sendJson(res, 200, appSettings.webhook || []);
+                return true;
+            }
+            if (method === 'POST') {
+                const body = await readRequestBody(req);
+                appSettings.webhook = body;
+                saveAppSettings();
+                sendJson(res, 201, body);
+                return true;
+            }
+        }
+
+        if (api === 'settings/notifications' || api === 'settings/jobs' || api === 'settings/logs') {
+            sendJson(res, 200, {});
+            return true;
+        }
+
+        if (api === 'blocklist' || api === 'blocklist/count') {
+            sendJson(res, 200, api.endsWith('count') ? { total: 0 } : { pageInfo: { pages: 0, pageSize: 20, results: 0, page: 1 }, results: [] });
+            return true;
+        }
+
+        return false;
+    } catch (err) {
+        sendJson(res, 500, { message: err.message || 'Internal error' });
+        return true;
+    }
+}
+
 const server = http.createServer(async (req, res) => {
     const parsed = url.parse(req.url, true);
     const pathname = parsed.pathname;
@@ -1258,7 +3075,8 @@ const server = http.createServer(async (req, res) => {
     // Standard CORS Headers
     res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Requested-With');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Requested-With, X-Api-Key, X-XSRF-TOKEN, X-CSRF-Token, Cookie');
+    res.setHeader('Access-Control-Expose-Headers', 'Set-Cookie');
 
     if (req.method === 'OPTIONS') {
         res.writeHead(200);
@@ -1266,15 +3084,17 @@ const server = http.createServer(async (req, res) => {
         return;
     }
 
+    if (await handleSeerrCompatibility(req, res, parsed)) return;
+
     // 1. Health Status
     if (pathname === '/api/v1/status') {
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({
-            version: '2.3.0',
-            commitTag: 'v2.3.0',
+            version: SEERR_COMPAT_VERSION,
+            commitTag: 'v' + SEERR_COMPAT_VERSION,
             status: 'ok',
             requestsCount: requestHistory.length,
-            app: 'Fishbowl Seerr (Jellyseerr/Overseerr Discovery Engine)',
+            app: 'Fishbowl Seerr (Moonfin/Moonbase-compatible)',
             uptime: process.uptime(),
             nodeVersion: process.version
         }));
@@ -2149,5 +3969,7 @@ const server = http.createServer(async (req, res) => {
 
 server.listen(PORT, '0.0.0.0', () => {
     console.log(`[Seerr] Listening on http://0.0.0.0:${PORT}`);
+    console.log(`[Seerr] LAN URL: ${publicBaseUrl()}`);
     console.log(`[Seerr] Config directory: ${CONFIG_DIR}`);
+    console.log(`[Seerr] Moonfin compatibility: Seerr ${SEERR_COMPAT_VERSION} API`);
 });

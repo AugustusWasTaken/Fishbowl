@@ -834,7 +834,7 @@ function renderRequestsLedger() {
     return;
   }
 
-  const pendingItems = activeRequestsList.filter(r => r.status === 'pending');
+  const pendingItems = activeRequestsList.filter(r => (r.legacyStatus || r.status) === 'pending');
   let html = '';
 
   if (pendingItems.length > 0) {
@@ -860,8 +860,9 @@ function renderRequestsLedger() {
     const dateStr = r.requestedAt ? new Date(r.requestedAt).toLocaleDateString() : 'Recent';
     const typeLabel = (r.type === 'tv' ? 'TV' : 'MOVIE');
     const serviceName = (r.type === 'tv' ? 'SONARR' : 'RADARR');
-    const isPending = r.status === 'pending';
-    const isInLib = r.status === 'in_library';
+    const legacyStatus = r.legacyStatus || r.status;
+    const isPending = legacyStatus === 'pending';
+    const isInLib = legacyStatus === 'in_library';
 
     let badgeHtml = '';
     let statusText = '';

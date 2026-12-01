@@ -11,6 +11,7 @@ import android.util.Log;
 import com.fishbowl.app.CaddyGateway;
 import com.fishbowl.app.JellyfinController;
 import com.fishbowl.app.MediaStorageManager;
+import com.fishbowl.app.NetworkUtils;
 import com.fishbowl.app.model.ManagedService;
 import com.fishbowl.app.model.ServiceManifest;
 import com.fishbowl.app.model.ServiceState;
@@ -540,8 +541,8 @@ public class MediaServiceManager implements ServiceLifecycleContract, ServiceReg
                 "seerr",
                 "Seerr",
                 "Requests",
-                "2.2.0",
-                "Unified media request, discovery, and library management system for Jellyfin.",
+                "3.5.2",
+                "Moonfin/Moonbase-compatible media request, discovery, and library management system for Jellyfin.",
                 5055,
                 "/api/v1/status",
                 "/",
@@ -1267,6 +1268,11 @@ public class MediaServiceManager implements ServiceLifecycleContract, ServiceReg
                     env.put("OPENSSL_CONF", "/dev/null");
                     env.put("SSL_CERT_FILE", new File(prefix, "etc/tls/cert.pem").getAbsolutePath());
                     env.put("NODE_OPTIONS", "--max-old-space-size=256");
+                    String lanIp = NetworkUtils.getRawLanIp();
+                    if (lanIp != null && !lanIp.trim().isEmpty()) {
+                        env.put("FISHBOWL_LAN_IP", lanIp);
+                    }
+                    env.put("FISHBOWL_JELLYFIN_URL", "http://127.0.0.1:8096");
                 }
                 if ("bazarr".equalsIgnoreCase(id)) {
                     env.put("PYTHONOPTIMIZE", "1");
@@ -2635,6 +2641,11 @@ public class MediaServiceManager implements ServiceLifecycleContract, ServiceReg
         }
     }
 
+    private static String seerrApplicationUrl() {
+        String lanUrl = NetworkUtils.getLanAddress(5055);
+        return (lanUrl != null && !lanUrl.trim().isEmpty()) ? lanUrl : "http://127.0.0.1:5055";
+    }
+
     public static void sanitizeSeerrConfig(File seerrConfigDir) {
         if (seerrConfigDir == null) return;
         try {
@@ -2644,8 +2655,8 @@ public class MediaServiceManager implements ServiceLifecycleContract, ServiceReg
                 org.json.JSONObject root = new org.json.JSONObject();
                 org.json.JSONObject main = new org.json.JSONObject();
                 main.put("apiKey", java.util.UUID.randomUUID().toString().replace("-", ""));
-                main.put("applicationTitle", "Fishbowl Requests");
-                main.put("applicationUrl", "http://127.0.0.1:5055");
+                main.put("applicationTitle", "Fishbowl Seerr");
+                main.put("applicationUrl", seerrApplicationUrl());
                 main.put("trustProxy", false);
                 main.put("csrfProtection", true);
                 root.put("main", main);
@@ -2661,8 +2672,8 @@ public class MediaServiceManager implements ServiceLifecycleContract, ServiceReg
                 org.json.JSONObject root = new org.json.JSONObject();
                 org.json.JSONObject main = new org.json.JSONObject();
                 main.put("apiKey", java.util.UUID.randomUUID().toString().replace("-", ""));
-                main.put("applicationTitle", "Fishbowl Requests");
-                main.put("applicationUrl", "http://127.0.0.1:5055");
+                main.put("applicationTitle", "Fishbowl Seerr");
+                main.put("applicationUrl", seerrApplicationUrl());
                 main.put("trustProxy", false);
                 main.put("csrfProtection", true);
                 root.put("main", main);
@@ -2694,8 +2705,11 @@ public class MediaServiceManager implements ServiceLifecycleContract, ServiceReg
             if (!main.has("apiKey") || main.optString("apiKey", "").trim().isEmpty()) {
                 main.put("apiKey", java.util.UUID.randomUUID().toString().replace("-", ""));
             }
-            main.put("applicationTitle", "Fishbowl Requests");
-            main.put("applicationUrl", "http://127.0.0.1:5055");
+            main.put("applicationTitle", "Fishbowl Seerr");
+            String existingUrl = main.optString("applicationUrl", "");
+            if (existingUrl.trim().isEmpty() || existingUrl.contains("127.0.0.1") || existingUrl.contains("localhost") || existingUrl.contains("0.0.0.0")) {
+                main.put("applicationUrl", seerrApplicationUrl());
+            }
             main.put("trustProxy", false);
             main.put("csrfProtection", true);
             writeTextFile(settingsJson, root.toString(2));
